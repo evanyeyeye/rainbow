@@ -319,3 +319,216 @@ def test_the_polarity_line_reads_however_it_is_laid_out(tmp_path, tabs,
     extern.write_bytes("\r\n".join(out).encode("ascii"))
     got = [f.metadata.get("polarity") for f in rb.read(str(raw)).datafiles]
     assert got == expected and "-" in got
+
+
+"""
+Functions that record no data, and functions read unbinned (bin_width=None).
+
+"""
+
+
+def _copy(color, tmp_path):
+    return _renamed_copy(f"tests/inputs/{color}.raw",
+                         tmp_path / f"{color}.raw", lambda name: name)
+
+
+def _empty_function(raw, root, how):
+    """Empties function `root` of a .raw copy in one of the ways an
+    acquisition stopped early leaves one: no .IDX record at all, .IDX records
+    whose scans hold no pair (offsets and counts zero, as MassLynx leaves
+    them), or .IDX records whose pairs were never written to the .DAT."""
+    import os
+    import numpy as np
+    idx, dat = (os.path.join(raw, root + ext) for ext in ('.IDX', '.DAT'))
+    if how == 'no records':
+        open(idx, 'wb').close()
+    elif how == 'no pairs':
+        with open(idx, 'rb') as f:
+            records = np.frombuffer(f.read(), np.uint8).reshape(-1, 22).copy()
+        records[:, 0:8] = 0         # each scan's offset and pair count
+        with open(idx, 'wb') as f:
+            f.write(records.tobytes())
+    open(dat, 'wb').close()
+
+
+_EMPTY_WAYS = ['no records', 'no pairs', 'pairs never written']
+
+
+@pytest.mark.parametrize("how", _EMPTY_WAYS)
+def test_a_function_with_no_data_is_skipped_and_the_rest_read(tmp_path, how):
+    """One function with no data used to make the whole run unreadable (a
+    ValueError from an empty .IDX, an IndexError from scans without pairs).
+    It is skipped with a warning, and every other function reads as before."""
+    import numpy as np
+    original = rb.read("tests/inputs/violet.raw")
+    raw = _copy("violet", tmp_path)
+    _empty_function(raw, '_FUNC002', how)
+
+    with pytest.warns(UserWarning, match="_FUNC002.DAT .* records no data"):
+        copy = rb.read(raw)
+
+    names = [f.name for f in original.datafiles + original.analog]
+    assert [f.name for f in copy.datafiles + copy.analog] == \
+        [name for name in names if name != '_FUNC002.DAT']
+    for f in copy.datafiles + copy.analog:
+        g = original.get_file(f.name)
+        assert f.detector == g.detector
+        assert np.array_equal(f.xlabels, g.xlabels)
+        assert np.array_equal(f.ylabels, g.ylabels)
+        assert np.array_equal(f.data, g.data)
+
+
+@pytest.mark.parametrize("how", _EMPTY_WAYS)
+def test_a_function_with_no_data_parses_as_empty(tmp_path, how):
+    """parse_funcidx states no format for a function with no data, and
+    parse_function returns it with no columns (or pairs) at the times its
+    .IDX lists, binned or not."""
+    import os
+    from rainbow.waters import masslynx
+    raw = _copy("violet", tmp_path)
+    idx = os.path.join(raw, '_FUNC002.IDX')
+    listed = masslynx.parse_funcidx(idx)[0]
+    _empty_function(raw, '_FUNC002', how)
+    scans = 0 if how == 'no records' else listed.size
+
+    times, pair_counts, bytes_per_pair = masslynx.parse_funcidx(idx)
+    assert bytes_per_pair is None
+    assert times.size == pair_counts.size == scans
+
+    path = os.path.join(raw, '_FUNC002.DAT')
+    binned = masslynx.parse_function(path, 0, 1.0, '+', None, 0)
+    assert binned.detector == 'MS'
+    assert binned.xlabels.size == scans
+    assert binned.ylabels.size == 0 and binned.data.shape == (scans, 0)
+    unbinned = masslynx.parse_function(path, 0, None, '+', None, 0)
+    assert isinstance(unbinned, masslynx.PerScanDataFile)
+    assert unbinned.xlabels.size == scans
+    assert unbinned.mz.size == 0 and not unbinned.pair_counts.any()
+
+
+def test_a_run_whose_only_spectrum_has_no_data_reads_without_it(tmp_path):
+    """A run stopped before its one function recorded anything reads with no
+    spectra and a warning, rather than raising."""
+    raw = _copy("indigo", tmp_path)
+    _empty_function(raw, '_FUNC001', 'no records')
+    with pytest.warns(UserWarning, match="records no data"):
+        datadir = rb.read(raw)
+    assert datadir.datafiles == []
+    assert [f.name for f in datadir.analog] == ['_CHRO001.DAT', '_CHRO002.DAT']
+
+
+def _function_args(color, name):
+    """(path, polarity, calibration, function type) of a fixture's function,
+    as parse_spectrum gives them to parse_function."""
+    import os
+    from rainbow.waters import masslynx
+    raw = f"tests/inputs/{color}.raw"
+    funcs = sorted(f for f in os.listdir(raw) if
+                   f.upper().startswith('_FUNC') and f.upper().endswith('.DAT'))
+    index = funcs.index(name)
+    words = masslynx._function_words(
+        masslynx._find_file_path(raw, '_FUNCTNS.INF'), len(funcs))
+    func_type, ion_mode = words[index]
+    calibs = []
+    header = masslynx._find_file_path(raw, '_HEADER.TXT')
+    with open(header) as f:
+        for line in f.read().splitlines():
+            if line.startswith("$$ Cal Function"):
+                calibs.append([float(n) for n in
+                               line.split(': ')[1].split(',')[:-1]])
+    calib = calibs[index] if index < len(calibs) else None
+    polarity = masslynx._ION_MODE_POLARITY.get(ion_mode)
+    return os.path.join(raw, name), polarity, calib, func_type
+
+
+def _both_reads(color, name):
+    """A fixture function parsed at the default 1 Da, and unbinned."""
+    from rainbow.waters import masslynx
+    path, polarity, calib, func_type = _function_args(color, name)
+    return (masslynx.parse_function(path, 0, 1.0, polarity, calib, func_type),
+            masslynx.parse_function(path, 0, None, polarity, calib, func_type))
+
+
+@pytest.mark.parametrize("color, name", [
+    ("blue", "_FUNC001.DAT"),       # 8-byte format
+    ("violet", "_FUNC001.DAT"),     # 6-byte format
+    ("violet", "_FUNC002.DAT"),
+])
+def test_an_ms_function_read_unbinned_keeps_each_scans_pairs(color, name):
+    """bin_width=None returns each scan's pairs as decoded: binning them is
+    exactly the default read, and their m/z are calibrated, not rounded."""
+    import numpy as np
+    from rainbow._binning import bin_datapairs
+    from rainbow.waters import masslynx
+    binned, unbinned = _both_reads(color, name)
+
+    assert isinstance(unbinned, masslynx.PerScanDataFile)
+    assert unbinned.detector == binned.detector == 'MS'
+    assert unbinned.metadata == binned.metadata
+    assert np.array_equal(unbinned.xlabels, binned.xlabels)
+    assert unbinned.pair_counts.size == unbinned.xlabels.size
+    assert unbinned.mz.size == unbinned.intensities.size == \
+        unbinned.pair_counts.sum() > 0
+    assert unbinned.mz.dtype == unbinned.intensities.dtype == np.float64
+
+    ylabels, data = bin_datapairs(unbinned.mz, unbinned.intensities,
+                                  unbinned.pair_counts, 1.0,
+                                  display_precision=0)
+    assert np.array_equal(ylabels, binned.ylabels)
+    assert np.array_equal(data, binned.data)
+
+    # One scan at a time, the same pairs.
+    start = unbinned.pair_counts[:3].sum()
+    mz, intensities = unbinned.scan(3)
+    assert mz.size == intensities.size == unbinned.pair_counts[3]
+    assert np.array_equal(mz, unbinned.mz[start:start + mz.size])
+    assert np.array_equal(intensities,
+                          unbinned.intensities[start:start + mz.size])
+    assert np.array_equal(unbinned.mass_labels(3), mz)
+    assert not np.array_equal(unbinned.mz, np.round(unbinned.mz))
+    # There is no shared axis to give.
+    with pytest.raises(AttributeError, match="shared m/z axis"):
+        unbinned.ylabels
+    with pytest.raises(AttributeError, match="shared m/z axis"):
+        unbinned.data
+
+
+def test_unbinned_intensities_keep_their_fractions():
+    """The binned matrix is integer, so it drops the fraction of each 8-byte
+    intensity; read unbinned, the fractions are kept."""
+    import numpy as np
+    _, unbinned = _both_reads("blue", "_FUNC001.DAT")
+    assert np.any(unbinned.intensities != np.round(unbinned.intensities))
+
+
+@pytest.mark.parametrize("color, name", [
+    ("blue", "_FUNC002.DAT"),
+    ("violet", "_FUNC003.DAT"),
+])
+def test_a_diode_array_read_unbinned_keeps_its_wavelengths(color, name):
+    """A diode array read with bin_width=None keeps its matrix, on the
+    wavelengths it records, unrounded; the absorbances are those of the
+    default read, which rounds the wavelengths to whole nanometres."""
+    import numpy as np
+    binned, unbinned = _both_reads(color, name)
+
+    assert type(unbinned) is rb.DataFile and unbinned.detector == 'UV'
+    assert unbinned.data.dtype == np.float64
+    assert unbinned.ylabels.size == binned.ylabels.size
+    assert np.array_equal(np.rint(unbinned.ylabels), binned.ylabels)
+    assert not np.array_equal(unbinned.ylabels, binned.ylabels)
+    assert np.array_equal(unbinned.data, binned.data)
+
+
+@pytest.mark.parametrize("color, name", [
+    ("indigo", "_FUNC001.DAT"),     # 2-byte format (SIR)
+    ("white", "_FUNC001.DAT"),      # 4-byte format (MRM)
+])
+def test_formats_with_a_stated_axis_read_the_same_unbinned(color, name):
+    """The 2- and 4-byte formats take their m/z from _FUNCTNS.INF and are
+    never binned, so bin_width=None changes nothing."""
+    import numpy as np
+    binned, unbinned = _both_reads(color, name)
+    assert type(unbinned) is rb.DataFile
+    assert np.array_equal(unbinned.ylabels, binned.ylabels)
+    assert np.array_equal(unbinned.data, binned.data)
