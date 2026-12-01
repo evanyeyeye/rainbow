@@ -3,7 +3,7 @@
 All notable changes to `rainbow-api` are documented here. This project adheres
 to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.8.0] - 2026-12-01
 
 ### Added
 - **Waters functions unbinned.** `masslynx.parse_function(...,
