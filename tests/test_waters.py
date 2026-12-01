@@ -485,6 +485,20 @@ def test_an_ms_function_read_unbinned_keeps_each_scans_pairs(color, name):
     assert np.array_equal(intensities,
                           unbinned.intensities[start:start + mz.size])
     assert np.array_equal(unbinned.mass_labels(3), mz)
+    # A negative index counts from the last scan, as for a list.
+    last = unbinned.pair_counts.size - 1
+    for got, want in [(unbinned.scan(-1), unbinned.scan(last)),
+                      (unbinned.scan(-2), unbinned.scan(last - 1))]:
+        assert got[0].size > 0
+        assert np.array_equal(got[0], want[0])
+        assert np.array_equal(got[1], want[1])
+    assert np.array_equal(unbinned.mass_labels(-1),
+                          unbinned.mass_labels(last))
+    for i in (last + 1, -(last + 2)):
+        with pytest.raises(IndexError):
+            unbinned.scan(i)
+        with pytest.raises(IndexError):
+            unbinned.mass_labels(i)
     assert not np.array_equal(unbinned.mz, np.round(unbinned.mz))
     # There is no shared axis to give.
     with pytest.raises(AttributeError, match="shared m/z axis"):

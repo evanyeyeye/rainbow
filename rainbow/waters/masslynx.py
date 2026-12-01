@@ -4,6 +4,7 @@ Methods for parsing Waters Masslynx files.
 Patched to support case-insensitive filenames (e.g. Perkin-Elmer GC-MS).
 
 """
+import operator
 import os
 import re
 import warnings
@@ -158,13 +159,25 @@ class PerScanDataFile(DataFile):
     def plot(self, label, **kwargs):
         raise self._no_shared_axis("plot")
 
+    def _bounds(self, i):
+        """ Where scan ``i``'s pairs start and end in the flat arrays. A
+        negative ``i`` counts from the last scan, as for a list. """
+        n = self.pair_counts.size
+        index = operator.index(i)
+        if index < 0:
+            index += n
+        if not 0 <= index < n:
+            raise IndexError(f"scan {i} is out of range for {n} scans")
+        return self._starts[index], self._starts[index + 1]
+
     def mass_labels(self, i):
         """ The m/z of the pairs in scan ``i``. """
-        return self.mz[self._starts[i]:self._starts[i + 1]]
+        start, end = self._bounds(i)
+        return self.mz[start:end]
 
     def scan(self, i):
         """ Scan ``i`` as ``(m/z, intensity)``: its pairs, no binning. """
-        start, end = self._starts[i], self._starts[i + 1]
+        start, end = self._bounds(i)
         return self.mz[start:end], self.intensities[start:end]
 
     def get_info(self):
