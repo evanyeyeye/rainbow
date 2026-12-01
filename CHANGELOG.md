@@ -26,6 +26,14 @@ to [Semantic Versioning](https://semver.org/).
   `parse_funcidx`, and made the whole run unreadable however good its other
   functions. It is now skipped with a warning; `parse_funcidx` gives it no
   format (None), and `parse_function` returns it without columns.
+- **A Waters run with a `.DAT` cut short reads.** An acquisition stopped
+  while it was writing a function leaves its `.DAT` shorter than its `.IDX`
+  says, and the format worked out from the file's size came out wrong (0, -3,
+  ...), so the whole run raised. The format now comes from the scans'
+  offsets, the scans written in full are read and the rest dropped with a
+  warning.
+- `PerScanDataFile.scan(i)` and `mass_labels(i)` count a negative `i` from
+  the last scan and raise IndexError out of range.
 - The error for an unsupported Waters `.DAT` format names the format (the
   message lacked its f-string).
 

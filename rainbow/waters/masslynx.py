@@ -450,8 +450,11 @@ def parse_function(path, display_precision=0, bin_width=1.0, polarity=None,
         if per_scan:
             return PerScanDataFile(path, detector, times, np.empty(0),
                                    np.empty(0), pair_counts, metadata)
+        # The dtype a read of pairs would have given: a binned matrix is
+        # int64, an unbinned one float64.
+        dtype = np.float64 if bin_width is None else np.int64
         return DataFile(path, detector, times, np.empty(0),
-                        np.zeros((times.size, 0)), metadata)
+                        np.zeros((times.size, 0), dtype=dtype), metadata)
 
     if bin_width is None and parse_funcdat in _DECODERS:
         # Unbinned: the pairs as decoded. A diode array records the same
@@ -462,7 +465,8 @@ def parse_function(path, display_precision=0, bin_width=1.0, polarity=None,
             return PerScanDataFile(path, detector, times, keys, values,
                                    pair_counts, metadata)
         ylabels, data = bin_datapairs(keys, values, pair_counts, RECORDED,
-                                      data_dtype=np.float64)
+                                      data_dtype=np.float64,
+                                      labels_only=labels_only)
         return DataFile(path, detector, times, ylabels, data, metadata)
 
     width = (_UV_WAVELENGTH_STEP if is_wavelength
@@ -569,11 +573,53 @@ def parse_funcidx(path):
     if not nonzero.any() or dat_size == 0:
         # Scans without a single data pair, or pairs never written: no data.
         return times, pair_counts, None
-    final_offset = offsets[nonzero][-1]
-    final_paircount = pair_counts[nonzero][-1]
+    # Python ints: a .DAT shorter than the last offset would wrap a uint32.
+    final_offset = int(offsets[nonzero][-1])
+    final_paircount = int(pair_counts[nonzero][-1])
     bytes_per_pair = (dat_size - final_offset) // final_paircount
 
+    # An acquisition stopped while it was writing the .DAT leaves it shorter
+    # than the .IDX says, and the size then gives a wrong format. The scans'
+    # offsets give it as well: each scan starts where the one before ended.
+    spacing = _offset_spacing(offsets[nonzero], pair_counts[nonzero])
+    if spacing is not None and \
+            dat_size < final_offset + final_paircount * spacing:
+        ends = offsets.astype(np.int64) + pair_counts.astype(np.int64) * spacing
+        written = int(np.argmin(ends <= dat_size))  # the first scan cut short
+        warnings.warn(
+            f"{os.path.basename(dat_path)} ends partway through its scans: "
+            f"the first {written} of {num_times} were written in full, and "
+            f"the rest are dropped.")
+        times, pair_counts = times[:written], pair_counts[:written]
+        if not pair_counts.any():
+            return times, pair_counts, None
+        bytes_per_pair = spacing
+
     return times, pair_counts, bytes_per_pair
+
+
+def _offset_spacing(offsets, pair_counts):
+    """The bytes per pair that a function's scan offsets state, or None.
+
+    Each scan's pairs follow the last scan's, so the step from one scan's
+    offset to the next is its pair count times the bytes per pair. None
+    unless at least two scans hold pairs and every step gives the same
+    supported size.
+
+    Args:
+        offsets (np.ndarray): .DAT offsets of the scans that hold pairs.
+        pair_counts (np.ndarray): Their pair counts.
+
+    """
+    if offsets.size < 2:
+        return None
+    steps = np.diff(offsets.astype(np.int64))
+    counts = pair_counts[:-1].astype(np.int64)
+    spacing = int(steps[0] // counts[0])
+    if spacing not in {2, 4, 6, 8} or not np.array_equal(steps,
+                                                          counts * spacing):
+        return None
+    return spacing
 
 
 def parse_funcdat2(path, pair_counts, display_precision=0, bin_width=1.0,
