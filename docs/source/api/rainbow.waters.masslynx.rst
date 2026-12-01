@@ -10,6 +10,8 @@
    
       calc_frac
       calibrate
+      decode_funcdat6
+      decode_funcdat8
       parse_analog
       parse_chrodat
       parse_chroinf
@@ -25,3 +27,9 @@
       parse_metadata
       parse_spectrum
    
+
+   .. rubric:: Classes
+
+   .. autosummary::
+   
+      PerScanDataFile

@@ -5,7 +5,10 @@ from rainbow import DataFile
 def _unstated_spectrum(datafile):
     """Whether a DataFile of no stated detector is a spectrum (several
     columns, as a Waters function with neither _FUNCTNS.INF nor a polarity
-    is), not an analog trace: such a file stays in ``datafiles``."""
+    is), not an analog trace: such a file stays in ``datafiles``. So does
+    one read per scan, which has spectra and no matrix."""
+    if hasattr(datafile, "mass_labels"):
+        return True
     data = getattr(datafile, "data", None)
     shape = getattr(data, "shape", ())
     return len(shape) == 2 and shape[1] > 1

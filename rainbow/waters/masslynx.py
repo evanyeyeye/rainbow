@@ -4,8 +4,10 @@ Methods for parsing Waters Masslynx files.
 Patched to support case-insensitive filenames (e.g. Perkin-Elmer GC-MS).
 
 """
+import operator
 import os
 import re
+import warnings
 import numpy as np
 from rainbow.datafile import DataFile
 from rainbow._binning import RECORDED, bin_datapairs
@@ -86,6 +88,116 @@ def _find_file_path(directory, target_name):
     return None
 
 
+class PerScanDataFile(DataFile):
+    """
+    A Waters function read unbinned (``bin_width=None``): each scan its own
+    list of data pairs, as the _FUNC .DAT stores them.
+
+    A scan holds only the pairs MassLynx wrote for it, at calibrated m/z that
+    differ from scan to scan, so there is no single m/z axis and no
+    rectangular matrix, as for an Agilent centroid
+    (:class:`~rainbow.agilent.masshunter.CentroidDataFile`). Read one scan
+    with :meth:`scan` or :meth:`mass_labels`, or every pair at once from the
+    flat arrays. Reading ``ylabels`` (or ``data``) raises; read with a
+    ``bin_width`` for the (lossy) shared-grid DataFile instead.
+
+    Attributes:
+        xlabels (numpy.ndarray): Retention time of each scan.
+        pair_counts (numpy.ndarray): Number of pairs in each scan.
+        mz (numpy.ndarray): float64 m/z of every pair, scan after scan.
+        intensities (numpy.ndarray): float64 intensity of every pair, as
+            decoded (nothing summed or truncated).
+
+    """
+    # Only the pairs MassLynx kept are stored, so the gaps within a scan are
+    # not a grid.
+    _per_scan_axis_is_a_grid = False
+
+    def __init__(self, path, detector, xlabels, mz, intensities, pair_counts,
+                 metadata):
+        if detector not in {'MS', None}:
+            raise Exception("Wrong argument parameters for PerScanDataFile.")
+        self.name = os.path.basename(path)
+        self.detector = detector
+        self.xlabels = xlabels
+        self.pair_counts = np.asarray(pair_counts, dtype=np.int64)
+        self.mz = np.asarray(mz, dtype=np.float64)
+        self.intensities = np.asarray(intensities, dtype=np.float64)
+        if self.pair_counts.size != xlabels.size or \
+                self.mz.size != self.pair_counts.sum() or \
+                self.intensities.size != self.mz.size:
+            raise Exception("Wrong argument parameters for PerScanDataFile.")
+        self._starts = np.concatenate(
+            ([0], np.cumsum(self.pair_counts)))
+        self.metadata = metadata
+
+    def _no_shared_axis(self, what):
+        return AttributeError(
+            f"{what} needs one shared m/z axis, but a Waters function read "
+            "with bin_width=None keeps each scan's own pairs. Use scan(i) or "
+            "mass_labels(i) for one scan, or the flat mz, intensities and "
+            "pair_counts; or read with a bin_width for the (lossy) "
+            "shared-grid DataFile.")
+
+    @property
+    def ylabels(self):
+        raise self._no_shared_axis("ylabels")
+
+    @property
+    def data(self):
+        raise self._no_shared_axis("data")
+
+    def extract_traces(self, labels=None):
+        raise self._no_shared_axis("extract_traces")
+
+    def export_csv(self, filename, labels=None, delim=','):
+        raise self._no_shared_axis("export_csv")
+
+    def to_csvstr(self, labels=None, delim=','):
+        raise self._no_shared_axis("to_csvstr")
+
+    def plot(self, label, **kwargs):
+        raise self._no_shared_axis("plot")
+
+    def _bounds(self, i):
+        """ Where scan ``i``'s pairs start and end in the flat arrays. A
+        negative ``i`` counts from the last scan, as for a list. """
+        n = self.pair_counts.size
+        index = operator.index(i)
+        if index < 0:
+            index += n
+        if not 0 <= index < n:
+            raise IndexError(f"scan {i} is out of range for {n} scans")
+        return self._starts[index], self._starts[index + 1]
+
+    def mass_labels(self, i):
+        """ The m/z of the pairs in scan ``i``. """
+        start, end = self._bounds(i)
+        return self.mz[start:end]
+
+    def scan(self, i):
+        """ Scan ``i`` as ``(m/z, intensity)``: its pairs, no binning. """
+        start, end = self._bounds(i)
+        return self.mz[start:end], self.intensities[start:end]
+
+    def get_info(self):
+        return f"\n{'-' * len(self.name)}\n" \
+               f"{self.name}\n" \
+               f"{'-' * len(self.name)}\n" \
+               f"Detector: {self.detector}\n" \
+               f"Xlabels: {self.xlabels}\n" \
+               f"Unbinned: {len(self.xlabels)} scans, {self.mz.size} pairs " \
+               f"(use scan(i)/mass_labels(i))\n" \
+               f"Metadata: {self.metadata}\n"
+
+
+def _records_no_data(datafile):
+    """Whether a parsed function holds not one data pair."""
+    if isinstance(datafile, PerScanDataFile):
+        return datafile.mz.size == 0
+    return datafile.ylabels.size == 0
+
+
 """
 SPECTRUM PARSING METHODS
 
@@ -104,8 +216,13 @@ def parse_spectrum(path, display_precision=0, bin_width=1.0,
     Args:
         path (str): Path to the .raw directory.
         display_precision (int, optional): Decimals for displayed ylabels.
-        bin_width (float, optional): m/z bin width for MS binning.
+        bin_width (float, 'recorded' or None, optional): m/z bin width for
+            MS binning. None bins nothing (see :func:`parse_function`).
         requested_files (list, optional): List of filenames to parse.
+
+    A function that records no data (an acquisition stopped before it
+    reached it) is skipped with a warning, so the run's other functions
+    still read.
     
     Returns:
         List with a DataFile for each parsed spectrum.  
@@ -191,6 +308,13 @@ def parse_spectrum(path, display_precision=0, bin_width=1.0,
         datafile = parse_function(
             os.path.join(path, funcdat_file), display_precision, bin_width,
             polarity, calib, func_type, labels_only)
+        if _records_no_data(datafile):
+            # An acquisition stopped early can leave a function with no scans
+            # (or none with data). Skipped, so the run's other functions read.
+            warnings.warn(
+                f"{funcdat_file} in {os.path.basename(path)} records no data "
+                f"and is skipped.")
+            continue
         # Tag the MS acquisition mode (SIM vs scan) from the function type, so a
         # SIR (Waters' SIM) channel is distinguishable from a full scan.
         if datafile.detector == 'MS' and funcdat_index < len(func_types):
@@ -251,10 +375,22 @@ def parse_function(path, display_precision=0, bin_width=1.0, polarity=None,
         differentiated by the number of bytes used to store each data pair. \
         This program only supports the 2, 6, and 8 byte formats. 
 
+    With ``bin_width=None`` nothing is binned. An m/z function in the 6- or
+    8-byte format comes back as a :class:`PerScanDataFile`, each scan its own
+    list of calibrated m/z and intensities as decoded; a diode array as a
+    DataFile on the wavelengths it records, unrounded, with float absorbances.
+    The 2- and 4-byte formats (SIR, MRM) take their axis from _FUNCTNS.INF and
+    are never binned, so they read the same either way.
+
+    A function that records no data (see :func:`parse_funcidx`) reads as
+    one with no columns (or, per scan, no pairs) at the times its .IDX lists.
+
     Args:
         path (str): Path to the _FUNC .DAT file.
         display_precision (int, optional): Decimals to round the displayed
             ylabels to. Cosmetic; bin_width is the lossy control.
+        bin_width (float, 'recorded' or None, optional): m/z bin width (see
+            :func:`rainbow.read`). None keeps each scan's pairs as decoded.
         polarity (str, optional): Polarity of the spectrum.
         calib (list, optional): Float calibration values of the spectrum.
     
@@ -272,8 +408,9 @@ def parse_function(path, display_precision=0, bin_width=1.0, polarity=None,
     if idx_path is None:
         idx_path = path[:-3] + 'IDX'  # fallback to original behavior
     times, pair_counts, bytes_per_pair = parse_funcidx(idx_path)
-    if bytes_per_pair not in {2, 4, 6, 8}:
-        raise Exception("The {bytes_per_pair}-bytes format is not supported.")
+    if bytes_per_pair is not None and bytes_per_pair not in {2, 4, 6, 8}:
+        raise Exception(
+            f"The {bytes_per_pair}-bytes format is not supported.")
 
     # Extract the ylabels and data values from the _FUNC .DAT file. 
     parse_funcdat = parse_funcdat2
@@ -304,6 +441,34 @@ def parse_function(path, display_precision=0, bin_width=1.0, polarity=None,
     # only looks at MS files. An axis whose detector is unstated is not known
     # to be either, so no width applies: its keys are taken as recorded.
     is_wavelength = _is_wavelength_axis(func_type, detector)
+
+    per_scan = bin_width is None and not is_wavelength
+
+    if bytes_per_pair is None:
+        # Nothing recorded: no pairs to read, whatever the .IDX counted.
+        pair_counts = np.zeros(times.size, dtype=np.uint32)
+        if per_scan:
+            return PerScanDataFile(path, detector, times, np.empty(0),
+                                   np.empty(0), pair_counts, metadata)
+        # The dtype a read of pairs would have given: a binned matrix is
+        # int64, an unbinned one float64.
+        dtype = np.float64 if bin_width is None else np.int64
+        return DataFile(path, detector, times, np.empty(0),
+                        np.zeros((times.size, 0), dtype=dtype), metadata)
+
+    if bin_width is None and parse_funcdat in _DECODERS:
+        # Unbinned: the pairs as decoded. A diode array records the same
+        # wavelengths in every scan, so it keeps its matrix, with a column
+        # for each wavelength exactly as stored, and absorbances as floats.
+        keys, values = _DECODERS[parse_funcdat](path, pair_counts, calib)
+        if per_scan:
+            return PerScanDataFile(path, detector, times, keys, values,
+                                   pair_counts, metadata)
+        ylabels, data = bin_datapairs(keys, values, pair_counts, RECORDED,
+                                      data_dtype=np.float64,
+                                      labels_only=labels_only)
+        return DataFile(path, detector, times, ylabels, data, metadata)
+
     width = (_UV_WAVELENGTH_STEP if is_wavelength
              else RECORDED if detector is None else bin_width)
     ylabels, data = parse_funcdat(
@@ -371,15 +536,26 @@ def parse_funcidx(path):
     Args:
         path (str): Path to the _FUNC .IDX file. 
 
+    A function can record no data at all: an acquisition stopped before it
+    reached the function leaves an empty .IDX, or one that lists scans
+    without a data pair between them, or one whose .DAT was never written.
+    Its format cannot be told from the .DAT then, and is returned as None.
+
     Returns:
         1D numpy array with retention times. 1D numpy array with the \
             number of data pairs at each time. Integer representing \
-            the file format of the corresponding _FUNC .DAT file. 
+            the file format of the corresponding _FUNC .DAT file, or \
+            None if the function records no data.
 
     """
     num_times = os.path.getsize(path) // 22
 
     # Extract retention times and indexing info from the _FUNC .IDX file.
+    # (An empty .IDX holds no record, and numpy refuses a strided view of
+    # an empty buffer, so there is nothing to view.)
+    if num_times == 0:
+        return (np.empty(0, dtype=np.float32), np.empty(0, dtype=np.uint32),
+                None)
     with open(path, 'rb') as f:
         raw_bytes = f.read()
     offsets = np.ndarray(num_times, '<I', raw_bytes, 0, 22)
@@ -393,12 +569,57 @@ def parse_funcidx(path):
     if dat_path is None:
         dat_path = path[:-3] + 'DAT'  # fallback
     nonzero = pair_counts != 0
-    final_offset = offsets[nonzero][-1]
-    final_paircount = pair_counts[nonzero][-1]
     dat_size = os.path.getsize(dat_path)
+    if not nonzero.any() or dat_size == 0:
+        # Scans without a single data pair, or pairs never written: no data.
+        return times, pair_counts, None
+    # Python ints: a .DAT shorter than the last offset would wrap a uint32.
+    final_offset = int(offsets[nonzero][-1])
+    final_paircount = int(pair_counts[nonzero][-1])
     bytes_per_pair = (dat_size - final_offset) // final_paircount
 
+    # An acquisition stopped while it was writing the .DAT leaves it shorter
+    # than the .IDX says, and the size then gives a wrong format. The scans'
+    # offsets give it as well: each scan starts where the one before ended.
+    spacing = _offset_spacing(offsets[nonzero], pair_counts[nonzero])
+    if spacing is not None and \
+            dat_size < final_offset + final_paircount * spacing:
+        ends = offsets.astype(np.int64) + pair_counts.astype(np.int64) * spacing
+        written = int(np.argmin(ends <= dat_size))  # the first scan cut short
+        warnings.warn(
+            f"{os.path.basename(dat_path)} ends partway through its scans: "
+            f"the first {written} of {num_times} were written in full, and "
+            f"the rest are dropped.")
+        times, pair_counts = times[:written], pair_counts[:written]
+        if not pair_counts.any():
+            return times, pair_counts, None
+        bytes_per_pair = spacing
+
     return times, pair_counts, bytes_per_pair
+
+
+def _offset_spacing(offsets, pair_counts):
+    """The bytes per pair that a function's scan offsets state, or None.
+
+    Each scan's pairs follow the last scan's, so the step from one scan's
+    offset to the next is its pair count times the bytes per pair. None
+    unless at least two scans hold pairs and every step gives the same
+    supported size.
+
+    Args:
+        offsets (np.ndarray): .DAT offsets of the scans that hold pairs.
+        pair_counts (np.ndarray): Their pair counts.
+
+    """
+    if offsets.size < 2:
+        return None
+    steps = np.diff(offsets.astype(np.int64))
+    counts = pair_counts[:-1].astype(np.int64)
+    spacing = int(steps[0] // counts[0])
+    if spacing not in {2, 4, 6, 8} or not np.array_equal(steps,
+                                                          counts * spacing):
+        return None
+    return spacing
 
 
 def parse_funcdat2(path, pair_counts, display_precision=0, bin_width=1.0,
@@ -563,6 +784,30 @@ def parse_funcdat6(path, pair_counts, display_precision=0, bin_width=1.0,
             the columns correspond to ylabels.
 
     """
+    keys, values = decode_funcdat6(path, pair_counts, calib)
+
+    # Bin the raw keys (binning is the lossy step; labels are cosmetic).
+    return bin_datapairs(keys, values, pair_counts, bin_width,
+                         display_precision=display_precision,
+                         labels_only=labels_only)
+
+
+def decode_funcdat6(path, pair_counts, calib=None):
+    """
+    Decodes the data pairs of a Waters _FUNC .DAT file in the 6-bytes format.
+
+    Args:
+        path (str): Path to the Waters _FUNC .DAT file.
+        pair_counts (np.ndarray):
+            1D array with the number of data pairs at each retention time.
+        calib (list, optional): Float calibration values of the spectrum.
+
+    Returns:
+        1D numpy array with the keys (m/z, calibrated if :obj:`calib` is
+            given, or wavelength). 1D numpy array with the values paired with
+            them. Both are flat, scan after scan, ``pair_counts[i]`` to scan i.
+
+    """
     num_datapairs = np.sum(pair_counts)
 
     # Read most significant 4 bytes from each segment into `raw_values`.
@@ -586,10 +831,7 @@ def parse_funcdat6(path, pair_counts, display_precision=0, bin_width=1.0,
     values = val_bases * _FUNC6_VAL_POW4[raw_values & 0xF]
     del val_bases, raw_values, raw_bytes
 
-    # Bin the raw keys (binning is the lossy step; labels are cosmetic).
-    return bin_datapairs(keys, values, pair_counts, bin_width,
-                         display_precision=display_precision,
-                         labels_only=labels_only)
+    return keys, values
 
 
 def parse_funcdat8(path, pair_counts, display_precision=0, bin_width=1.0,
@@ -613,6 +855,30 @@ def parse_funcdat8(path, pair_counts, display_precision=0, bin_width=1.0,
         1D numpy array with ylabels. 2D numpy array with \
             data values where the rows correspond to retention times \
             and the columns correspond to ylabels.
+    """
+    keys, values = decode_funcdat8(path, pair_counts, calib)
+
+    # Bin the raw keys (binning is the lossy step; labels are cosmetic).
+    return bin_datapairs(keys, values, pair_counts, bin_width,
+                         display_precision=display_precision,
+                         labels_only=labels_only)
+
+
+def decode_funcdat8(path, pair_counts, calib=None):
+    """
+    Decodes the data pairs of a Waters _FUNC .DAT file in the 8-bytes format.
+
+    Args:
+        path (str): Path to the _FUNC .DAT file.
+        pair_counts (np.ndarray):
+            1D array with the number of data pairs at each retention time.
+        calib (list, optional): Float calibration values of the spectrum.
+
+    Returns:
+        1D numpy array with the keys (m/z, calibrated if :obj:`calib` is
+            given). 1D numpy array with the values paired with them. Both
+            are flat, scan after scan, ``pair_counts[i]`` to scan i.
+
     """
     num_datapairs = np.sum(pair_counts)
 
@@ -667,10 +933,12 @@ def parse_funcdat8(path, pair_counts, display_precision=0, bin_width=1.0,
     values = valints + valfracs
     del valints, valfracs
 
-    # Bin the raw keys (binning is the lossy step; labels are cosmetic).
-    return bin_datapairs(keys, values, pair_counts, bin_width,
-                         display_precision=display_precision,
-                         labels_only=labels_only)
+    return keys, values
+
+
+# The formats whose pairs are binned, each with its decoder: what
+# parse_function reads instead when nothing is to be binned (bin_width=None).
+_DECODERS = {parse_funcdat6: decode_funcdat6, parse_funcdat8: decode_funcdat8}
 
 
 def calibrate(mzs, calib_nums):

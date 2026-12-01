@@ -319,3 +319,321 @@ def test_the_polarity_line_reads_however_it_is_laid_out(tmp_path, tabs,
     extern.write_bytes("\r\n".join(out).encode("ascii"))
     got = [f.metadata.get("polarity") for f in rb.read(str(raw)).datafiles]
     assert got == expected and "-" in got
+
+
+"""
+Functions that record no data, and functions read unbinned (bin_width=None).
+
+"""
+
+
+def _copy(color, tmp_path):
+    return _renamed_copy(f"tests/inputs/{color}.raw",
+                         tmp_path / f"{color}.raw", lambda name: name)
+
+
+def _empty_function(raw, root, how):
+    """Empties function `root` of a .raw copy in one of the ways an
+    acquisition stopped early leaves one: no .IDX record at all, .IDX records
+    whose scans hold no pair (offsets and counts zero, as MassLynx leaves
+    them), or .IDX records whose pairs were never written to the .DAT."""
+    import os
+    import numpy as np
+    idx, dat = (os.path.join(raw, root + ext) for ext in ('.IDX', '.DAT'))
+    if how == 'no records':
+        open(idx, 'wb').close()
+    elif how == 'no pairs':
+        with open(idx, 'rb') as f:
+            records = np.frombuffer(f.read(), np.uint8).reshape(-1, 22).copy()
+        records[:, 0:8] = 0         # each scan's offset and pair count
+        with open(idx, 'wb') as f:
+            f.write(records.tobytes())
+    open(dat, 'wb').close()
+
+
+_EMPTY_WAYS = ['no records', 'no pairs', 'pairs never written']
+
+
+@pytest.mark.parametrize("how", _EMPTY_WAYS)
+def test_a_function_with_no_data_is_skipped_and_the_rest_read(tmp_path, how):
+    """One function with no data used to make the whole run unreadable (a
+    ValueError from an empty .IDX, an IndexError from scans without pairs).
+    It is skipped with a warning, and every other function reads as before."""
+    import numpy as np
+    original = rb.read("tests/inputs/violet.raw")
+    raw = _copy("violet", tmp_path)
+    _empty_function(raw, '_FUNC002', how)
+
+    with pytest.warns(UserWarning, match="_FUNC002.DAT .* records no data"):
+        copy = rb.read(raw)
+
+    names = [f.name for f in original.datafiles + original.analog]
+    assert [f.name for f in copy.datafiles + copy.analog] == \
+        [name for name in names if name != '_FUNC002.DAT']
+    for f in copy.datafiles + copy.analog:
+        g = original.get_file(f.name)
+        assert f.detector == g.detector
+        assert np.array_equal(f.xlabels, g.xlabels)
+        assert np.array_equal(f.ylabels, g.ylabels)
+        assert np.array_equal(f.data, g.data)
+
+
+@pytest.mark.parametrize("how", _EMPTY_WAYS)
+def test_a_function_with_no_data_parses_as_empty(tmp_path, how):
+    """parse_funcidx states no format for a function with no data, and
+    parse_function returns it with no columns (or pairs) at the times its
+    .IDX lists, binned or not."""
+    import os
+    import numpy as np
+    from rainbow.waters import masslynx
+    raw = _copy("violet", tmp_path)
+    idx = os.path.join(raw, '_FUNC002.IDX')
+    listed = masslynx.parse_funcidx(idx)[0]
+    _empty_function(raw, '_FUNC002', how)
+    scans = 0 if how == 'no records' else listed.size
+
+    times, pair_counts, bytes_per_pair = masslynx.parse_funcidx(idx)
+    assert bytes_per_pair is None
+    assert times.size == pair_counts.size == scans
+
+    path = os.path.join(raw, '_FUNC002.DAT')
+    binned = masslynx.parse_function(path, 0, 1.0, '+', None, 0)
+    assert binned.detector == 'MS'
+    assert binned.xlabels.size == scans
+    assert binned.ylabels.size == 0 and binned.data.shape == (scans, 0)
+    # The dtype a binned read gives when there are pairs.
+    assert binned.data.dtype == np.int64
+    unbinned = masslynx.parse_function(path, 0, None, '+', None, 0)
+    assert isinstance(unbinned, masslynx.PerScanDataFile)
+    assert unbinned.xlabels.size == scans
+    assert unbinned.mz.size == 0 and not unbinned.pair_counts.any()
+
+
+def test_a_run_whose_only_spectrum_has_no_data_reads_without_it(tmp_path):
+    """A run stopped before its one function recorded anything reads with no
+    spectra and a warning, rather than raising."""
+    raw = _copy("indigo", tmp_path)
+    _empty_function(raw, '_FUNC001', 'no records')
+    with pytest.warns(UserWarning, match="records no data"):
+        datadir = rb.read(raw)
+    assert datadir.datafiles == []
+    assert [f.name for f in datadir.analog] == ['_CHRO001.DAT', '_CHRO002.DAT']
+
+
+def _cut_short(raw, root, scan, fraction=0.5):
+    """Cuts function `root`'s .DAT in a .raw copy partway through scan
+    `scan`, as an acquisition stopped while writing it leaves it: the .IDX
+    still lists every scan. Returns the bytes per pair."""
+    import os
+    from rainbow.waters import masslynx
+    idx, dat = (os.path.join(raw, root + ext) for ext in ('.IDX', '.DAT'))
+    _, pair_counts, bytes_per_pair = masslynx.parse_funcidx(idx)
+    start = int(pair_counts[:scan].sum()) * bytes_per_pair
+    cut = start + int(pair_counts[scan] * fraction) * bytes_per_pair + 1
+    with open(dat, 'rb') as f:
+        kept = f.read()[:cut]
+    with open(dat, 'wb') as f:
+        f.write(kept)
+    return bytes_per_pair
+
+
+@pytest.mark.parametrize("color, root, scan", [
+    ("violet", "_FUNC002", 40),   # 6 bytes per pair
+    ("blue", "_FUNC001", 25),     # 8 bytes per pair
+])
+def test_a_function_cut_short_keeps_its_scans_written_in_full(
+        tmp_path, color, root, scan):
+    """An acquisition stopped while writing a .DAT left a format worked out
+    from its size wrong (-3, 0, ...), and the whole run raised. The scans'
+    offsets give the format; the scans written in full read, the rest are
+    dropped with a warning, and the run's other functions read as before."""
+    import os
+    import numpy as np
+    from rainbow.waters import masslynx
+    name = root + '.DAT'
+    original = rb.read(f"tests/inputs/{color}.raw")
+    path, polarity, calib, func_type = _function_args(color, name)
+    whole = masslynx.parse_function(path, 0, None, polarity, calib, func_type)
+    raw = _copy(color, tmp_path)
+    bytes_per_pair = _cut_short(raw, root, scan)
+
+    with pytest.warns(UserWarning,
+                      match=f"{name} ends partway .* first {scan} of"):
+        times, pair_counts, found = masslynx.parse_funcidx(
+            os.path.join(raw, root + '.IDX'))
+    assert found == bytes_per_pair and times.size == pair_counts.size == scan
+
+    with pytest.warns(UserWarning, match="ends partway"):
+        cut = masslynx.parse_function(os.path.join(raw, name), 0, None,
+                                      polarity, calib, func_type)
+    kept = int(whole.pair_counts[:scan].sum())
+    assert np.array_equal(cut.xlabels, whole.xlabels[:scan])
+    assert np.array_equal(cut.mz, whole.mz[:kept])
+    assert np.array_equal(cut.intensities, whole.intensities[:kept])
+
+    with pytest.warns(UserWarning, match="ends partway"):
+        copy = rb.read(raw)
+    assert [f.name for f in copy.datafiles + copy.analog] == \
+        [f.name for f in original.datafiles + original.analog]
+    for f in copy.datafiles + copy.analog:
+        g = original.get_file(f.name)
+        if f.name == name:
+            assert f.data.shape[0] == scan
+            assert np.array_equal(f.xlabels, g.xlabels[:scan])
+            continue
+        assert np.array_equal(f.xlabels, g.xlabels)
+        assert np.array_equal(f.ylabels, g.ylabels)
+        assert np.array_equal(f.data, g.data)
+
+
+def test_a_function_cut_short_in_its_first_scan_records_no_data(tmp_path):
+    """Cut short before its first scan was written in full, a function holds
+    no scan to read, and it is skipped as one with no data."""
+    raw = _copy("violet", tmp_path)
+    _cut_short(raw, '_FUNC002', 0)
+    with pytest.warns(UserWarning) as caught:
+        copy = rb.read(raw)
+    messages = [str(w.message) for w in caught]
+    assert any("_FUNC002.DAT ends partway" in m for m in messages)
+    assert any("_FUNC002.DAT" in m and "records no data" in m
+               for m in messages)
+    assert '_FUNC002.DAT' not in [f.name for f in copy.datafiles]
+
+
+def _function_args(color, name):
+    """(path, polarity, calibration, function type) of a fixture's function,
+    as parse_spectrum gives them to parse_function."""
+    import os
+    from rainbow.waters import masslynx
+    raw = f"tests/inputs/{color}.raw"
+    funcs = sorted(f for f in os.listdir(raw) if
+                   f.upper().startswith('_FUNC') and f.upper().endswith('.DAT'))
+    index = funcs.index(name)
+    words = masslynx._function_words(
+        masslynx._find_file_path(raw, '_FUNCTNS.INF'), len(funcs))
+    func_type, ion_mode = words[index]
+    calibs = []
+    header = masslynx._find_file_path(raw, '_HEADER.TXT')
+    with open(header) as f:
+        for line in f.read().splitlines():
+            if line.startswith("$$ Cal Function"):
+                calibs.append([float(n) for n in
+                               line.split(': ')[1].split(',')[:-1]])
+    calib = calibs[index] if index < len(calibs) else None
+    polarity = masslynx._ION_MODE_POLARITY.get(ion_mode)
+    return os.path.join(raw, name), polarity, calib, func_type
+
+
+def _both_reads(color, name):
+    """A fixture function parsed at the default 1 Da, and unbinned."""
+    from rainbow.waters import masslynx
+    path, polarity, calib, func_type = _function_args(color, name)
+    return (masslynx.parse_function(path, 0, 1.0, polarity, calib, func_type),
+            masslynx.parse_function(path, 0, None, polarity, calib, func_type))
+
+
+@pytest.mark.parametrize("color, name", [
+    ("blue", "_FUNC001.DAT"),       # 8-byte format
+    ("violet", "_FUNC001.DAT"),     # 6-byte format
+    ("violet", "_FUNC002.DAT"),
+])
+def test_an_ms_function_read_unbinned_keeps_each_scans_pairs(color, name):
+    """bin_width=None returns each scan's pairs as decoded: binning them is
+    exactly the default read, and their m/z are calibrated, not rounded."""
+    import numpy as np
+    from rainbow._binning import bin_datapairs
+    from rainbow.waters import masslynx
+    binned, unbinned = _both_reads(color, name)
+
+    assert isinstance(unbinned, masslynx.PerScanDataFile)
+    assert unbinned.detector == binned.detector == 'MS'
+    assert unbinned.metadata == binned.metadata
+    assert np.array_equal(unbinned.xlabels, binned.xlabels)
+    assert unbinned.pair_counts.size == unbinned.xlabels.size
+    assert unbinned.mz.size == unbinned.intensities.size == \
+        unbinned.pair_counts.sum() > 0
+    assert unbinned.mz.dtype == unbinned.intensities.dtype == np.float64
+
+    ylabels, data = bin_datapairs(unbinned.mz, unbinned.intensities,
+                                  unbinned.pair_counts, 1.0,
+                                  display_precision=0)
+    assert np.array_equal(ylabels, binned.ylabels)
+    assert np.array_equal(data, binned.data)
+
+    # One scan at a time, the same pairs.
+    start = unbinned.pair_counts[:3].sum()
+    mz, intensities = unbinned.scan(3)
+    assert mz.size == intensities.size == unbinned.pair_counts[3]
+    assert np.array_equal(mz, unbinned.mz[start:start + mz.size])
+    assert np.array_equal(intensities,
+                          unbinned.intensities[start:start + mz.size])
+    assert np.array_equal(unbinned.mass_labels(3), mz)
+    # A negative index counts from the last scan, as for a list.
+    last = unbinned.pair_counts.size - 1
+    for got, want in [(unbinned.scan(-1), unbinned.scan(last)),
+                      (unbinned.scan(-2), unbinned.scan(last - 1))]:
+        assert got[0].size > 0
+        assert np.array_equal(got[0], want[0])
+        assert np.array_equal(got[1], want[1])
+    assert np.array_equal(unbinned.mass_labels(-1),
+                          unbinned.mass_labels(last))
+    for i in (last + 1, -(last + 2)):
+        with pytest.raises(IndexError):
+            unbinned.scan(i)
+        with pytest.raises(IndexError):
+            unbinned.mass_labels(i)
+    assert not np.array_equal(unbinned.mz, np.round(unbinned.mz))
+    # There is no shared axis to give.
+    with pytest.raises(AttributeError, match="shared m/z axis"):
+        unbinned.ylabels
+    with pytest.raises(AttributeError, match="shared m/z axis"):
+        unbinned.data
+
+
+def test_unbinned_intensities_keep_their_fractions():
+    """The binned matrix is integer, so it drops the fraction of each 8-byte
+    intensity; read unbinned, the fractions are kept."""
+    import numpy as np
+    _, unbinned = _both_reads("blue", "_FUNC001.DAT")
+    assert np.any(unbinned.intensities != np.round(unbinned.intensities))
+
+
+@pytest.mark.parametrize("color, name", [
+    ("blue", "_FUNC002.DAT"),
+    ("violet", "_FUNC003.DAT"),
+])
+def test_a_diode_array_read_unbinned_keeps_its_wavelengths(color, name):
+    """A diode array read with bin_width=None keeps its matrix, on the
+    wavelengths it records, unrounded; the absorbances are those of the
+    default read, which rounds the wavelengths to whole nanometres."""
+    import numpy as np
+    binned, unbinned = _both_reads(color, name)
+
+    assert type(unbinned) is rb.DataFile and unbinned.detector == 'UV'
+    assert unbinned.data.dtype == np.float64
+    assert unbinned.ylabels.size == binned.ylabels.size
+    assert np.array_equal(np.rint(unbinned.ylabels), binned.ylabels)
+    assert not np.array_equal(unbinned.ylabels, binned.ylabels)
+    assert np.array_equal(unbinned.data, binned.data)
+
+    # Labels only: the same wavelengths, and no matrix built.
+    from rainbow.waters import masslynx
+    path, polarity, calib, func_type = _function_args(color, name)
+    labels = masslynx.parse_function(path, 0, None, polarity, calib,
+                                     func_type, labels_only=True)
+    assert np.array_equal(labels.ylabels, unbinned.ylabels)
+    assert labels.data.shape == (unbinned.xlabels.size, 0)
+
+
+@pytest.mark.parametrize("color, name", [
+    ("indigo", "_FUNC001.DAT"),     # 2-byte format (SIR)
+    ("white", "_FUNC001.DAT"),      # 4-byte format (MRM)
+])
+def test_formats_with_a_stated_axis_read_the_same_unbinned(color, name):
+    """The 2- and 4-byte formats take their m/z from _FUNCTNS.INF and are
+    never binned, so bin_width=None changes nothing."""
+    import numpy as np
+    binned, unbinned = _both_reads(color, name)
+    assert type(unbinned) is rb.DataFile
+    assert np.array_equal(unbinned.ylabels, binned.ylabels)
+    assert np.array_equal(unbinned.data, binned.data)

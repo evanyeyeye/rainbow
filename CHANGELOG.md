@@ -3,6 +3,40 @@
 All notable changes to `rainbow-api` are documented here. This project adheres
 to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Waters functions unbinned.** `masslynx.parse_function(...,
+  bin_width=None)` (and `parse_spectrum`) bins nothing. An m/z function in
+  the 6- or 8-byte format comes back as a `masslynx.PerScanDataFile`: each
+  scan's calibrated m/z and intensities as decoded, with `scan(i)` and
+  `mass_labels(i)` as an Agilent centroid has, and the flat `mz`,
+  `intensities` and `pair_counts`. Binned, the intensities are whole numbers
+  (the matrix is int64) and the m/z axis holds only the bins that occur;
+  unbinned, the 8-byte intensities keep their fractions. A diode array keeps
+  its matrix, on the wavelengths it records rather than rounded to whole
+  nanometres, with float absorbances. The 2- and 4-byte formats (SIR, MRM)
+  read as before. `decode_funcdat6` and `decode_funcdat8` return a .DAT's
+  decoded pairs. `rb.read` and `waters.read` still bin at 1 Da by default.
+
+### Fixed
+- **A Waters run with an empty function reads.** A function with no data (an
+  acquisition stopped before it reached it: an empty `.IDX`, scans without a
+  data pair, or an empty `.DAT`) raised a ValueError or an IndexError in
+  `parse_funcidx`, and made the whole run unreadable however good its other
+  functions. It is now skipped with a warning; `parse_funcidx` gives it no
+  format (None), and `parse_function` returns it without columns.
+- **A Waters run with a `.DAT` cut short reads.** An acquisition stopped
+  while it was writing a function leaves its `.DAT` shorter than its `.IDX`
+  says, and the format worked out from the file's size came out wrong (0, -3,
+  ...), so the whole run raised. The format now comes from the scans'
+  offsets, the scans written in full are read and the rest dropped with a
+  warning.
+- `PerScanDataFile.scan(i)` and `mass_labels(i)` count a negative `i` from
+  the last scan and raise IndexError out of range.
+- The error for an unsupported Waters `.DAT` format names the format (the
+  message lacked its f-string).
+
 ## [1.7.0] - 2026-11-28
 
 ### Added
