@@ -1464,6 +1464,10 @@ def _module_device(index, module, manufacturer=None, technique=None):
     model = module.get("part_no") or module.get("model")
     if model:
         entry["model number"] = model
+        # A module that names its maker is taken at its word: the run's
+        # vendor is the software's (DataApex, for a Clarity chromatogram of
+        # an Agilent LC), not necessarily the hardware's.
+        manufacturer = module.get("manufacturer") or manufacturer
         if manufacturer:
             entry["product manufacturer"] = manufacturer
     serial = module.get("serial_no")

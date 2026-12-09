@@ -3,6 +3,31 @@
 All notable changes to `rainbow-api` are documented here. This project adheres
 to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **DataApex Clarity chromatograms (.prm).** `rb.read("run.prm")` reads a
+  Clarity run from its own file, so the AIA (.cdf) export is not needed, and
+  the DAD spectra, which the export leaves out, come with it. Each detector's
+  signal is a DataFile named as Clarity names it (`DAD: Signal A`,
+  `VWD: Signal A`): a diode-array or variable-wavelength signal is UV,
+  labelled with the wavelength its method sets, and an A/D input such as a
+  Colibrick channel is analog data, in its unit (mV). The spectra are
+  `DAD: Spectrum`, time by wavelength, on the signals' time axis. The run's
+  metadata carries the sample ID and name, vial, injection volume, method,
+  sequence, operator, instrument, Clarity version and, for an Agilent LC
+  driven through the Instrument Control Framework, the instrument method:
+  modules with serial numbers and firmware, flow, gradient, solvents, column
+  temperature and the method's own injection volume.
+  `rainbow.dataapex.clarity` also gives the audit trail, the method XML and
+  every raw field. The vendor is `'dataapex'`, detected from the `.prm`
+  suffix or, for a renamed file, from its magic. Checked against Clarity
+  8.5 and 8.6 runs from Agilent 1100, 1120, 1220 and 1260 LCs: every signal
+  and sampling interval is the AIA export's exactly. Tested on four of those
+  runs, anonymised in place (`tests/inputs/clarity`).
+- An ASM module that names its `manufacturer` is written with it, rather than
+  with the run's vendor (DataApex wrote the file; Agilent made the pump).
+
 ## [1.8.0] - 2026-12-01
 
 ### Added

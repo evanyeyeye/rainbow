@@ -32,7 +32,7 @@ constants answer more cheaply, without reading anything:
 .. code-block:: python
 
    >>> rb.VENDORS
-   ('agilent', 'waters')
+   ('agilent', 'waters', 'dataapex')
    >>> rb.MZ_FLOORS
    {'agilent': 0.05, 'waters': 0.03}
 
@@ -74,6 +74,9 @@ Those interested in directly parsing specific files should also view the followi
    waters.read
    waters.read_metadata
    waters.masslynx
+   dataapex.read
+   dataapex.read_metadata
+   dataapex.clarity
 
 Vendor sidecar metadata
 -----------------------

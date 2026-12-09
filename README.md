@@ -20,6 +20,7 @@
 | | `.acaml` | instrument, and whether the run is LC or GC (`metadata['technique']`) | |
 | **Waters `.raw`** | `CHRO` | CAD and ELSD, plus miscellaneous analog data | |
 | | `FUNC` | UV and MS | |
+| **DataApex Clarity `.prm`** (one file per run) | | DAD/VWD signals, DAD spectrum, A/D inputs (e.g. Colibrick) as analog data; sample, sequence and Agilent ICF instrument method | |
 
 There is [documentation](http://rainbow-api.readthedocs.io/) for *rainbow* that also details the structure of each [binary file format](https://rainbow-api.readthedocs.io/en/latest/formats.html).
 
@@ -58,7 +59,7 @@ datafile = datadir.get_file("DAD1A.uv")
 
 Here, the `datadir` DataDirectory object contains a DataFile object for `DAD1A.uv`. 
 
-*rainbow* normally infers the vendor from the path suffix (`.D`/`.dx`/`.sirslt` for Agilent, `.raw` for Waters). A directory whose name lacks that suffix is identified from its contents instead, so renamed datasets still parse. To force a parser explicitly, pass `format`:
+*rainbow* normally infers the vendor from the path suffix (`.D`/`.dx`/`.sirslt` for Agilent, `.raw` for Waters, `.prm` for a DataApex Clarity chromatogram). A directory whose name lacks that suffix is identified from its contents instead, as is a Clarity file, so renamed datasets still parse. To force a parser explicitly, pass `format`:
 
 ```python
 datadir = rb.read("Caffeine 3", format="waters")
