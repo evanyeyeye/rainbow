@@ -3,7 +3,7 @@
 All notable changes to `rainbow-api` are documented here. This project adheres
 to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.9.0] - 2026-12-09
 
 ### Added
 - **DataApex Clarity chromatograms (.prm).** `rb.read("run.prm")` reads a
