@@ -4,7 +4,7 @@ from rainbow._version import __version__
 from rainbow.datafile import DataFile
 from rainbow.datadirectory import DataDirectory
 from rainbow.datasequence import DataSequence
-from rainbow import agilent, waters
+from rainbow import agilent, dataapex, waters
 from rainbow._binning import MZ_FLOORS, RECORDED, is_recorded as _is_recorded
 from rainbow.asm import (asm_technique, device_of, from_asm, iso_timestamp,
                          measurements, peaks_from_asm, sequence_from_asm)
@@ -15,7 +15,7 @@ from rainbow.asm import (asm_technique, device_of, from_asm, iso_timestamp,
 # working, which a lazy attribute alone would quietly drop.
 __all__ = [
     'DataFile', 'DataDirectory', 'DataSequence',
-    'agilent', 'waters', 'debug',
+    'agilent', 'waters', 'dataapex', 'debug',
     'read', 'read_sequence', 'read_metadata', 'mz_resolution',
     'from_asm', 'sequence_from_asm', 'peaks_from_asm', 'measurements', 'device_of',
     'iso_timestamp',
@@ -53,7 +53,7 @@ def __dir__():
 
 
 # Vendor parsers that rainbow can dispatch to.
-VENDORS = ('agilent', 'waters')
+VENDORS = ('agilent', 'waters', 'dataapex')
 
 
 # The m/z argument rules live in rainbow._arguments, so rb.read, rb.read_sequence
@@ -170,19 +170,20 @@ def _detect_vendor(path):
     Determines which vendor parser to use for a path.
 
     The path's extension is tried first (.D/.dx/.sirslt -> Agilent, .raw ->
-    Waters),
+    Waters, .prm -> DataApex Clarity),
     which preserves rainbow's historical behavior exactly. If the extension is
     unrecognized and the path is a directory, its contents are sniffed for a
-    vendor signature, so datasets whose folders were renamed without the
+    vendor signature (and a file is checked for the Clarity archive's magic),
+    so datasets whose folders were renamed without the
     conventional suffix still parse. Because this fallback only runs when the
     extension matches nothing, it can only make a previously-unreadable path
     readable -- it never changes how an already-recognized path is parsed.
 
     Args:
-        path (str): Path of the directory or .dx file.
+        path (str): Path of the directory, .dx file or .prm file.
 
     Returns:
-        Vendor name ('agilent' or 'waters'), or None.
+        Vendor name ('agilent', 'waters' or 'dataapex'), or None.
 
     """
     if not isinstance(path, str):
@@ -192,8 +193,19 @@ def _detect_vendor(path):
         return 'agilent'
     if ext == '.raw':
         return 'waters'
+    if ext == '.prm':
+        return 'dataapex'
     if os.path.isdir(path):
         return sniff_vendor(path)
+    # A Clarity chromatogram renamed without its .prm suffix still starts
+    # with the archive's magic. A sequence (.seq) shares it and is not a run.
+    if ext != '.seq' and os.path.isfile(path):
+        try:
+            with open(path, 'rb') as f:
+                if f.read(2) == dataapex.clarity.MAGIC:
+                    return 'dataapex'
+        except OSError:
+            pass
     return None
 
 
@@ -240,6 +252,9 @@ def _unreadable(path, what="read"):
         hint = (" If its name lost the vendor suffix (.D, .dx, .sirslt, "
                 ".raw), pass "
                 "format='agilent' or format='waters' to name the parser.")
+    elif isinstance(path, str) and os.path.isfile(path):
+        hint = (" rainbow reads a file only as an Agilent .dx archive or a "
+                "Clarity .prm chromatogram; anything else is a directory.")
     # A path that does not exist never reaches here: the vendor parsers raise
     # "<path> is not a directory" first, which already says what is wrong.
     return Exception("Rainbow cannot {} {}.{}".format(what, path, hint))
@@ -268,12 +283,13 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
 
     The vendor is normally detected from the path: a .D/.dx/.sirslt path is \
         read as \
-        Agilent and a .raw path as Waters. A directory whose name lacks that \
+        Agilent, a .raw path as Waters and a .prm file as a DataApex \
+        Clarity chromatogram. A directory whose name lacks that \
         suffix is identified from its contents instead. Pass ``format`` \
-        ('agilent' or 'waters') to override detection entirely.
+        ('agilent', 'waters' or 'dataapex') to override detection entirely.
 
     Args:
-        path (str): Path of the directory.
+        path (str): Path of the directory, or of a .dx or .prm file.
         display_precision (int or 'auto', optional): Decimals for the displayed
             m/z (and other ylabel) labels. Cosmetic: it rounds the labels and
             never merges data. Where a coarse value would round neighbouring
@@ -290,8 +306,8 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
         telemetry (bool, optional): Flag for Agilent .dx telemetry traces.
         centroid (bool, optional): Flag for Agilent MassHunter centroid
             (MSPeak.bin) parsing.
-        format (str, optional): Force the vendor parser ('agilent' or
-            'waters'), bypassing extension/content detection.
+        format (str, optional): Force the vendor parser ('agilent',
+            'waters' or 'dataapex'), bypassing extension/content detection.
         bin_width (float, optional): Width in daltons of each m/z bin: the lossy
             binning control that sums intensities into a shared grid. It applies
             to MS channels only, never to a UV or wavelength axis. For regular
@@ -318,8 +334,8 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
             whole sequence. For Agilent they come from the result document of
             the sequence the run sits in (``sequence.acaml`` beside it), or
             else from the run's own (``sequence.acam_`` inside it); a run with
-            neither has none. Waters results and a .dx archive's are not
-            read; asking for them warns.
+            neither has none. Waters results, a .dx archive's and a Clarity
+            .prm's are not read; asking for them warns.
 
     Returns:
         DataDirectory representing the directory.
@@ -330,9 +346,11 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
     vendor = _resolve_vendor(path, format)
 
     ext = os.path.splitext(path)[1].lower() if isinstance(path, str) else ''
-    if ext == '.dx':
+    if ext == '.dx' or vendor == 'dataapex':
         if not isinstance(path, str) or not os.path.isfile(path):
             raise Exception(f"{path} is not a file.")
+    elif vendor is None and isinstance(path, str) and os.path.isfile(path):
+        raise _unreadable(path, "read")
     elif not isinstance(path, str) or not os.path.isdir(path):
         raise Exception(f"{path} is not a directory.")
 
@@ -389,6 +407,17 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
             warnings.warn(
                 f"rainbow does not read integrated peaks from Waters data; "
                 f"{os.path.basename(path)} is read without them.")
+            datadir.peaks = []
+    elif vendor == 'dataapex':
+        datadir = dataapex.read(path, requested_files)
+        if peaks:
+            import warnings
+            # Said for the reason given for Waters: an empty list alone would
+            # read as a run nobody integrated.
+            warnings.warn(
+                f"rainbow does not read integrated peaks from a Clarity "
+                f"chromatogram; {os.path.basename(path)} is read without "
+                f"them.")
             datadir.peaks = []
 
     if datadir is None:
@@ -798,9 +827,9 @@ def read_metadata(path, format=None):
     Reads the metadata for a chromatogram data directory. Main method of the package.
 
     Args:
-        path (str): Path of the directory.
-        format (str, optional): Force the vendor parser ('agilent' or
-            'waters'), bypassing extension/content detection.
+        path (str): Path of the directory, or of a .dx or .prm file.
+        format (str, optional): Force the vendor parser ('agilent',
+            'waters' or 'dataapex'), bypassing extension/content detection.
 
     Returns:
         Dictionary containing a list of datafiles and the metadata.
@@ -813,6 +842,8 @@ def read_metadata(path, format=None):
         metadata = agilent.read_metadata(path)
     elif vendor == 'waters':
         metadata = waters.read_metadata(path)
+    elif vendor == 'dataapex':
+        metadata = dataapex.read_metadata(path)
 
     if metadata is None:
         raise _unreadable(path, "read")
