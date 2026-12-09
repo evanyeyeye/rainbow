@@ -251,9 +251,10 @@ Sample and run fields
      - :code:`run_time`
      - Auto-stop time (min), when enabled
    * - Date1
-     - :code:`date`
+     - :code:`date`, when the audit trail has no start
      - When the acquisition ended, local time; the AIA export's injection
-       time, to within a second
+       time, to within a second, though the sample was injected a whole run
+       earlier
 
 The audit trail is a run of records, each starting at :code:`m_sMsg` and
 followed by its :code:`Date`, the PC (:code:`Comp`), Windows user
@@ -261,6 +262,9 @@ followed by its :code:`Date`, the PC (:code:`Comp`), Windows user
 version (:code:`Info`). **rainbow** takes the instrument and operator from the
 record of the acquisition (:code:`Acquired Vial: ...`), which also names the
 sequence; the first :code:`Analyst` in the file is the method's author.
+The run's :code:`date` is the :code:`Date` of the record of type 19716
+(*Acquisition was started by start of a detector*), the detector's start
+signal at injection.
 :func:`rainbow.dataapex.clarity.audit_trail` returns the whole trail.
 
 Not decoded

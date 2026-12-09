@@ -16,6 +16,7 @@ anonymised in place (see tests/inputs/README_clarity.md):
 Set RAINBOW_CLARITY_EXAMPLES to a folder of other .prm files, each
 optionally beside its AIA export, to check those too.
 """
+import datetime as dt
 import glob
 import gzip
 import os
@@ -287,8 +288,12 @@ def test_matches_the_aia_export(run):
     np.testing.assert_array_equal(datafile.data[:, 0], values)
     np.testing.assert_allclose((datafile.xlabels[1] - datafile.xlabels[0])
                                * 60, interval, rtol=1e-6)
-    assert datadir.metadata["date"].replace("-", "").replace(":", "") \
-        .replace("T", "") == stamp
+    # Clarity exports the time the acquisition ended (Date1) as the
+    # injection time; rainbow's date is the start of acquisition instead.
+    ended = next(field.value for field in clarity.fields(run)
+                 if field.key == "Date1")
+    assert abs(dt.datetime.strptime(stamp[:14], "%Y%m%d%H%M%S")
+               - ended) <= dt.timedelta(seconds=1)
     assert datadir.metadata["sample_name"] == sample
 
 
@@ -311,7 +316,7 @@ def test_metadata():
     expected = {
         "vendor": "DataApex", "software": "Clarity 8.6.1.69",
         "instrument": "HPLC1", "operator": "Administrator",
-        "date": "2025-02-06T09:22:23",
+        "date": "2025-02-06T09:07:21",
         "sample": "ELN0000-001_Col2_DEA_5IPA_EtOH_blank_T3",
         "sample_name": "ELN0000-001_Col2_DEA_5IPA_EtOH_blank_T3",
         "column": "Column 2",
@@ -346,7 +351,7 @@ def test_metadata_from_clarity_8_5():
     metadata = rb.read(DENIM).metadata
     assert metadata["software"] == "Clarity 8.5.0.64"
     assert metadata["instrument"] == "HPLC4"
-    assert metadata["date"] == "2021-05-25T13:31:43"
+    assert metadata["date"] == "2021-05-25T12:36:42"
     assert metadata["acq_method"] == "Atlantis T3_Ch1_release"
     assert metadata["sequence"] == "XX release method 240521"
     assert metadata["injection_volume"] == {"value": 5.0, "unit": "uL"}

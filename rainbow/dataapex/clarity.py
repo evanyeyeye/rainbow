@@ -77,6 +77,10 @@ AUDIT_KEYS = ("m_sMsg", "m_sMsgEN", "Date", "Type", "Group", "Severity",
               "Row", "Vial", "Inj", "SampleID", "Volume", "Unit", "File",
               "Method")
 
+# The audit record type of "Acquisition was started by start of a detector":
+# the detector's start signal, which the autosampler gives at injection.
+_ACQUISITION_STARTED = 19716
+
 
 # --------------------------------------------------------------------------
 # The archive
@@ -751,10 +755,11 @@ def parse_metadata(fields, method=None):
         ``acq_method``, ``method_description``, ``column``, ``sequence``,
         ``run_time``, ``technique`` and what :func:`method_metadata` gives.
 
-        ``date`` is the time Clarity stamps on the chromatogram (local time,
-        with no UTC offset), which its AIA export gives as the injection time,
-        to the second or one second earlier; Clarity takes it when the
-        acquisition ends, not when the sample is injected. ``injection_volume`` is the sequence's (the volume
+        ``date`` is when the run was injected (local time, with no UTC
+        offset): the start of acquisition in the audit trail. The time
+        Clarity stamps on the chromatogram (``Date1``), which its AIA export
+        gives as the injection time, is when the acquisition ended, and is
+        used only when the trail has no start. ``injection_volume`` is the sequence's (the volume
         Clarity asked for), in microlitres; the method's own autosampler
         setting, which can differ, is ``method_injection_volume``.
 
@@ -786,7 +791,13 @@ def parse_metadata(fields, method=None):
     if operator:
         metadata["operator"] = operator
 
-    date = found.get("Date1")
+    # When the run was injected: the start of acquisition, which the audit
+    # trail records. Date1 is stamped when the acquisition ends, a whole run
+    # later, so it stands in only for a file whose trail lacks the start.
+    started = next((record.get("Date") for record in records
+                    if record.get("Type") == _ACQUISITION_STARTED
+                    and isinstance(record.get("Date"), dt.datetime)), None)
+    date = started or found.get("Date1")
     if isinstance(date, dt.datetime):
         metadata["date"] = date.replace(microsecond=0).isoformat()
 
