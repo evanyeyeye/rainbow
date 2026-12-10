@@ -306,7 +306,7 @@ def _module_settings(sections):
         if driver:
             module["driver"] = driver
             table = amx.MODULES.get(driver)
-            settings = amx._settings(section, table) if table else None
+            settings = amx.read_settings(section, table) if table else None
             if settings:
                 module["settings"] = settings
         out.append(module)

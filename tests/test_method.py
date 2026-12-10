@@ -254,6 +254,19 @@ def test_a_binary_pump_states_the_bottle_each_channel_draws_on(tmp_path):
     assert md["run_time"] == {"value": 12.0, "unit": "min"}
 
 
+def test_a_binary_pump_whose_selected_bottle_is_unreadable_names_none(
+        tmp_path):
+    # Which bottle channel A draws on is not stated, so neither is its
+    # solvent: bottle 1's would be a guess.
+    unread = BINARY_PUMP_MACAML.replace(
+        "<Value>Ch. 2</Value>", "<Value>---</Value>")
+    md = method.parse_injection_metadata(_make_d(tmp_path, unread))
+    solvents = _settings_of(md, "AgilentPumpDriver")["solvents"]
+    assert solvents[0] == {"channel": "A", "used": True,
+                           "percent": {"value": 60.0, "unit": "%"}}
+    assert solvents[1]["bottle"] == 1 and solvents[1]["name"] == "bottle B1"
+
+
 def test_module_settings_reach_the_directory_metadata():
     import rainbow as rb
     metadata = rb.read("tests/inputs/red.D").metadata

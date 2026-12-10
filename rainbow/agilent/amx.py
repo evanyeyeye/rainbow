@@ -456,7 +456,7 @@ def _modules(sections, drivers):
         module = {key: value for key, value in module.items() if value}
         table = MODULES.get(module.get('driver'))
         if table:
-            settings = _settings(section, table)
+            settings = read_settings(section, table)
             if settings:
                 module['settings'] = settings
         modules.append(module)
@@ -502,8 +502,13 @@ def driver_named(name):
                  if pattern.search(name or '')), None)
 
 
-def _settings(section, table):
-    """What a module's section states, read by its driver's table."""
+def read_settings(section, table):
+    """
+    What a module's section of a method report states, read by its driver's
+    table in :data:`MODULES`: a dict of its settings, its tables' rows among
+    them. `section` is a parsed ACAML section (an .amx report's, or a .D's
+    ``acq.macaml``'s), `table` the driver's entry.
+    """
     settings = {}
     for parameter in _parameters(section):
         field = table['settings'].get(parameter.get('id'))
@@ -526,16 +531,18 @@ def _settings(section, table):
 
 
 # A solvent row's selected bottle as the report writes it: "Ch. 2".
-_BOTTLE_RE = re.compile(r'(\d)\s*$')
+_BOTTLE_RE = re.compile(r'(?<!\d)([12])\s*$')
 _SOLVENT_FIELDS = ('channel', 'bottle', 'solvent', 'name', 'used', 'percent')
 
 
 def _selected_bottles(settings):
     """
     Each solvent row's ``solvent`` and ``name``: those of the bottle the
-    method selects, else of bottle 1. Where the pump has two bottles per
-    channel, the row also states which (``bottle``, 1 or 2). The other
-    bottle's are dropped: the pump does not draw on it.
+    method selects. Where the pump has two bottles per channel, the row also
+    states which (``bottle``, 1 or 2); where it has two but the selection
+    cannot be read ("---"), it states neither the bottle nor a solvent or
+    name, rather than guess. The other bottle's are dropped: the pump does
+    not draw on it. A pump with one bottle per channel states bottle 1's.
     """
     rows = []
     for row in settings.get('solvents', []):
@@ -543,14 +550,14 @@ def _selected_bottles(settings):
         two = selected is not None or 'solvent_2' in row or 'name_2' in row
         match = _BOTTLE_RE.search(selected) \
             if isinstance(selected, str) else None
-        bottle = int(match.group(1)) if match else 1
+        bottle = int(match.group(1)) if match else (None if two else 1)
         out = dict(row)
         for field in ('solvent', 'name'):
             for n in (1, 2):
                 value = out.pop('%s_%d' % (field, n), None)
                 if n == bottle and value is not None:
                     out[field] = value
-        if two:
+        if two and bottle is not None:
             out['bottle'] = bottle
         rows.append({key: out[key] for key in _SOLVENT_FIELDS if key in out})
     if rows:

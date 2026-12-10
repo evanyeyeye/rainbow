@@ -18,7 +18,8 @@ to [Semantic Versioning](https://semver.org/).
 - **A binary pump's selected bottle.** A binary pump has two bottles per
   channel. A solvent row of an `.amx` (or now a .D) stated bottle 1's
   solvent type and name whatever the method selected; it now states the
-  selected bottle's, and which it is (`bottle`: 1 or 2).
+  selected bottle's, and which it is (`bottle`: 1 or 2). Where the selection
+  cannot be read, the row states no bottle, solvent or name.
 - **An integrated LC's modules (1220 Infinity II).** Its `.amx` report states
   every module as the system's type (G4290B) while its driver parts record
   each component's (G4281B pump, G4282B sampler, ...), so no module was

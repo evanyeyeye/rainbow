@@ -78,8 +78,9 @@ and ``settings``:
        ``timetable`` (time, percent A to D, flow, pressure limit), one dict
        per row. A binary pump has two bottles per channel; each row states
        the solvent type and name of the bottle the method selects, and which
-       it is (``bottle``, 1 or 2). A pump with one bottle per channel states
-       no ``bottle``.
+       it is (``bottle``, 1 or 2). Where the selection cannot be read, a
+       row states neither the bottle nor a solvent or name. A pump with one
+       bottle per channel states no ``bottle``.
    * - ``Agilent1200erDadDriver``
      - ``signals`` (signal, acquire, wavelength, bandwidth, use_reference,
        reference_wavelength, reference_bandwidth),
