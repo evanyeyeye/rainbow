@@ -21,6 +21,9 @@
 | **Waters `.raw`** | `CHRO` | CAD and ELSD, plus miscellaneous analog data | |
 | | `FUNC` | UV and MS | |
 | **DataApex Clarity `.prm`** (one file per run) | | DAD/VWD signals, DAD spectrum, A/D inputs (e.g. Colibrick) as analog data; sample, sequence and Agilent ICF instrument method | |
+| **Thermo `.raw`** (one file; Chromeleon 7 / Xcalibur MS export) | | MS centroid scans, one DataFile per scan event; instrument, polarity, ionization | |
+| **Chromeleon `.cmbx`** (backup) | | metadata only: sequence, injections, instrument methods, audit trails (`rb.read_metadata`) | |
+| **AIA `.cdf`** (ANDI netCDF export from Chromeleon, Clarity, Empower, ...) | | one detector signal (UV, CAD, ELSD, FLD, RID or analog, from the channel name); peak table | `peaks=True` |
 
 There is [documentation](http://rainbow-api.readthedocs.io/) for *rainbow* that also details the structure of each [binary file format](https://rainbow-api.readthedocs.io/en/latest/formats.html).
 
@@ -59,7 +62,7 @@ datafile = datadir.get_file("DAD1A.uv")
 
 Here, the `datadir` DataDirectory object contains a DataFile object for `DAD1A.uv`. 
 
-*rainbow* normally infers the vendor from the path suffix (`.D`/`.dx`/`.sirslt` for Agilent, `.raw` for Waters, `.prm` for a DataApex Clarity chromatogram). A directory whose name lacks that suffix is identified from its contents instead, as is a Clarity file, so renamed datasets still parse. To force a parser explicitly, pass `format`:
+*rainbow* normally infers the vendor from the path suffix (`.D`/`.dx`/`.sirslt` for Agilent, `.raw` for Waters or, when it is a file rather than a folder, Thermo, `.prm` for a DataApex Clarity chromatogram, `.cmbx` for a Chromeleon backup and `.cdf` for an AIA export). A directory whose name lacks that suffix is identified from its contents instead, as is a Clarity, Thermo, Chromeleon or AIA file, so renamed datasets still parse. To force a parser explicitly, pass `format`:
 
 ```python
 datadir = rb.read("Caffeine 3", format="waters")

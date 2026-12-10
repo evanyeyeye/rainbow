@@ -32,7 +32,7 @@ constants answer more cheaply, without reading anything:
 .. code-block:: python
 
    >>> rb.VENDORS
-   ('agilent', 'waters', 'dataapex')
+   ('agilent', 'waters', 'dataapex', 'thermo', 'aia')
    >>> rb.MZ_FLOORS
    {'agilent': 0.05, 'waters': 0.03}
 
@@ -77,6 +77,13 @@ Those interested in directly parsing specific files should also view the followi
    dataapex.read
    dataapex.read_metadata
    dataapex.clarity
+   thermo.read
+   thermo.read_metadata
+   thermo.finnigan
+   thermo.chromeleon
+   aia.read
+   aia.read_metadata
+   aia.read_netcdf
 
 Vendor sidecar metadata
 -----------------------

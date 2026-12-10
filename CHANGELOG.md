@@ -46,6 +46,31 @@ to [Semantic Versioning](https://semver.org/).
 ## [1.9.0] - 2026-12-09
 
 ### Added
+- **Thermo Chromeleon data.** Chromeleon 7 keeps its runs in a database, so
+  rainbow reads what it exports:
+  - **Thermo `.raw` (MS).** `rb.read("run.raw")` reads a Thermo Finnigan file
+    (format versions 64 to 66, as Chromeleon 7.3 and Xcalibur 3+ write) for an
+    MS detector such as the ISQ EC: centroid scans, one DataFile per scan
+    event, binned to 1 Da by default or kept per scan with
+    `bin_width='recorded'`. The metadata carries the instrument, its model,
+    serial number and software, and each event's polarity, ionization, scan
+    type and mass range. A `.raw` that is a file is Thermo's, a folder is
+    Waters'. Every scan's TIC, base peak and base-peak m/z match the file's
+    scan index. Other controllers (UV, PDA, analog) and profile scans are
+    skipped with a warning.
+  - **AIA `.cdf`.** `rb.read("run.cdf", peaks=True)` reads an ANDI netCDF
+    chromatogram, from Chromeleon or any other data system, with numpy alone:
+    the signal, named for its channel (`CAD_1`, `UV_VIS_1`), its detector
+    (UV, CAD, ELSD, FLD, RID or analog) inferred from that name or the unit,
+    the sample and run metadata, and the integrated peak table. A Clarity
+    export reads identically to its `.prm`. `rainbow.aia.read_netcdf` reads
+    any netCDF-3 file.
+  - **Chromeleon backups (`.cmbx`).** `rb.read_metadata("backup.cmbx")`
+    returns the sequences, their injections, each instrument method as the
+    script of timed steps Chromeleon's editor shows, and each injection's
+    audit trail. A backup's chromatogram channels are not read yet.
+  Tested on a Vanquish UPLC run with CAD and ISQ EC detectors, anonymised in
+  place (`tests/inputs/chromeleon`).
 - **DataApex Clarity chromatograms (.prm).** `rb.read("run.prm")` reads a
   Clarity run from its own file, so the AIA (.cdf) export is not needed, and
   the DAD spectra, which the export leaves out, come with it. Each detector's
