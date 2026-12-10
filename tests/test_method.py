@@ -136,6 +136,140 @@ def test_modules_read_from_a_real_acq_macaml():
     }
 
 
+def _settings_of(md, driver):
+    [module] = [m for m in md["module_settings"] if m.get("driver") == driver]
+    return module["settings"]
+
+
+def test_pump_solvents_and_timetable_read_from_a_real_acq_macaml():
+    # red.D's quaternary pump, read by the .amx reader's pump table: the same
+    # keys an OpenLab method gives.
+    md = method.parse_injection_metadata("tests/inputs/red.D")
+    pump = _settings_of(md, "AgilentPumpDriver")
+    assert pump["flow_rate"] == {"value": 0.5, "unit": "mL/min"}
+    assert pump["stop_time"] == {"value": 14.0, "unit": "min"}
+    assert pump["solvents"] == [
+        {"channel": "A", "solvent": "100.0 % Water V.03", "used": True,
+         "percent": {"value": 95.0, "unit": "%"}},
+        {"channel": "B", "used": False},
+        {"channel": "C", "solvent": "100.0 % Acetonitrile V.03", "used": True,
+         "percent": {"value": 0.0, "unit": "%"}},
+        {"channel": "D", "solvent": "100.0 % Water V.03", "used": True,
+         "percent": {"value": 5.0, "unit": "%"}},
+    ]
+    # ChemStation's timetable has no starting-conditions row: the start is
+    # the solvent table's percentages.
+    assert [row["time"]["value"] for row in pump["timetable"]] == \
+        [10.0, 10.1, 13.0]
+    assert [row["percent_d"]["value"] for row in pump["timetable"]] == \
+        [95.0, 5.0, 5.0]
+    # "---" (unchanged) is not stated.
+    assert all("high_pressure_limit" not in row for row in pump["timetable"])
+    # The other modules read by their .amx drivers' tables too.
+    assert _settings_of(md, "AgilentSamplerDriver")["injection_volume"] == \
+        {"value": 1.0, "unit": "µL"}
+    assert [s["signal"] for s in _settings_of(md, "Agilent1200erDadDriver")[
+        "signals"] if s["acquire"]] == ["Signal B", "Signal C"]
+    valve = [m for m in md["module_settings"] if m["name"] == "Valve"]
+    assert valve == [{"name": "Valve", "model": "G1160A"}]
+
+
+# An older ChemStation binary pump (G1312B): two bottles per channel behind
+# its solvent selection valve, the solvent type spelled SolventType_SolventName,
+# and a timetable whose first row is the starting conditions.
+BINARY_PUMP_MACAML = """<?xml version="1.0" encoding="utf-8"?>
+<ACAML xmlns="urn:schemas-agilent-com:acaml15">
+  <Doc><Content><MethodConfiguration><MethodDescription>
+    <Section>
+      <Name>Acquisition Method</Name><ID>Acquisition_Method</ID>
+      <Section>
+        <Name>Binary Pump (G1312B)</Name><ID>G1312B</ID>
+        <Parameter><Name>Flow</Name><ID>Flow</ID>
+          <Unit>mL/min</Unit><Value>0.700</Value></Parameter>
+        <Table><Name>Solvent Composition</Name><ID>SolventComposition</ID>
+          <Row>
+            <Parameter><ID>SolventComposition_Channel</ID><Value>A</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel1SolventType_SolventName</ID><Value>H2O</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel1UserName</ID><Value>bottle A1</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel2SolventType_SolventName</ID><Value>MeOH</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel2UserName</ID><Value>bottle A2</Value></Parameter>
+            <Parameter><ID>SolventComposition_SelectedSolventChannel</ID><Value>Ch. 2</Value></Parameter>
+            <Parameter><ID>SolventComposition_Used</ID><Value>Yes</Value></Parameter>
+            <Parameter><ID>SolventComposition_Percentage</ID><Unit>%</Unit><Value>60.0</Value></Parameter>
+          </Row>
+          <Row>
+            <Parameter><ID>SolventComposition_Channel</ID><Value>B</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel1SolventType_SolventName</ID><Value>ACN</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel1UserName</ID><Value>bottle B1</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel2SolventType_SolventName</ID><Value>IPA</Value></Parameter>
+            <Parameter><ID>SolventComposition_Channel2UserName</ID><Value>bottle B2</Value></Parameter>
+            <Parameter><ID>SolventComposition_SelectedSolventChannel</ID><Value>Ch. 1</Value></Parameter>
+            <Parameter><ID>SolventComposition_Used</ID><Value>Yes</Value></Parameter>
+            <Parameter><ID>SolventComposition_Percentage</ID><Unit>%</Unit><Value>40.0</Value></Parameter>
+          </Row>
+        </Table>
+        <Table><Name>Timetable</Name><ID>Timetable</ID>
+          <Row>
+            <Parameter><ID>Time</ID><Unit>min</Unit><Value>Start. Cond.</Value></Parameter>
+            <Parameter><ID>PercentA</ID><Unit>%</Unit><Value>60.0</Value></Parameter>
+            <Parameter><ID>PercentB</ID><Unit>%</Unit><Value>40.0</Value></Parameter>
+            <Parameter><ID>Flow_DisplayValue</ID><Unit>mL/min</Unit><Value>0.700</Value></Parameter>
+          </Row>
+          <Row>
+            <Parameter><ID>Time</ID><Unit>min</Unit><Value>10.00</Value></Parameter>
+            <Parameter><ID>PercentA</ID><Unit>%</Unit><Value>5.0</Value></Parameter>
+            <Parameter><ID>PercentB</ID><Unit>%</Unit><Value>95.0</Value></Parameter>
+            <Parameter><ID>Flow_DisplayValue</ID><Unit>mL/min</Unit><Value>---</Value></Parameter>
+          </Row>
+        </Table>
+        <Section><Name>Stoptime</Name><ID>StopTime</ID>
+          <Parameter><ID>StopTime_StopTimeMode</ID><Value>Time set</Value></Parameter>
+          <Parameter><Name>Stoptime</Name><ID>StopTime_StopTimeValue</ID><Unit>min</Unit><Value>12.00</Value></Parameter>
+        </Section>
+      </Section>
+    </Section>
+  </MethodDescription></MethodConfiguration></Content></Doc>
+</ACAML>
+"""
+
+
+def test_a_binary_pump_states_the_bottle_each_channel_draws_on(tmp_path):
+    md = method.parse_injection_metadata(_make_d(tmp_path, BINARY_PUMP_MACAML))
+    pump = _settings_of(md, "AgilentPumpDriver")
+    assert pump["solvents"] == [
+        {"channel": "A", "bottle": 2, "solvent": "MeOH", "name": "bottle A2",
+         "used": True, "percent": {"value": 60.0, "unit": "%"}},
+        {"channel": "B", "bottle": 1, "solvent": "ACN", "name": "bottle B1",
+         "used": True, "percent": {"value": 40.0, "unit": "%"}},
+    ]
+    assert pump["timetable"] == [
+        {"time": "Start. Cond.", "percent_a": {"value": 60.0, "unit": "%"},
+         "percent_b": {"value": 40.0, "unit": "%"},
+         "flow_rate": {"value": 0.7, "unit": "mL/min"}},
+        {"time": {"value": 10.0, "unit": "min"},
+         "percent_a": {"value": 5.0, "unit": "%"},
+         "percent_b": {"value": 95.0, "unit": "%"}},
+    ]
+    assert pump["stop_time"] == {"value": 12.0, "unit": "min"}
+    assert md["run_time"] == {"value": 12.0, "unit": "min"}
+
+
+def test_module_settings_reach_the_directory_metadata():
+    import rainbow as rb
+    metadata = rb.read("tests/inputs/red.D").metadata
+    pump = _settings_of(metadata, "AgilentPumpDriver")
+    assert len(pump["timetable"]) == 3
+
+
+def test_a_method_whose_modules_state_no_settings_has_no_module_settings(
+        tmp_path):
+    # None of these parameter IDs is one a driver table reads.
+    bare = ACQ_MACAML.replace("<ID>Flow</ID>", "<ID>Unread</ID>")
+    md = method.parse_injection_metadata(_make_d(tmp_path, bare))
+    assert len(md["modules"]) == 4
+    assert "module_settings" not in md
+
+
 def test_a_settings_group_is_not_mistaken_for_a_module(tmp_path):
     # Sections under the acquisition method are not all modules. A settings
     # group carries a name-like ID, not a model number, and taking every

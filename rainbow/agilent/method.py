@@ -150,7 +150,10 @@ def parse_injection_metadata(path, acq=_UNREAD):
             read; read here otherwise.
 
     Returns:
-        dict: Any of ``operator``, ``modules``, ``injection_volume``,
+        dict: Any of ``operator``, ``modules``, ``module_settings`` (per
+        module, what its settings are, as :func:`rainbow.agilent.amx.read`
+        states them for an .amx: a pump's ``solvents`` and ``timetable``
+        among them), ``injection_volume``,
         ``column_temperature``, ``flow_rate``, ``run_time``, ``dilution``,
         ``multiplier``, ``sample_amount``, ``acq_method``, and
         ``monitored_compounds`` that the sidecars supply. Quantities are
@@ -190,6 +193,10 @@ def _from_acq_method(doc):
         "run_time": _quantity(_param(sections, "Stoptime", unit="min")),
     }
     out.update({key: value for key, value in fields.items() if value})
+
+    settings = _module_settings(sections)
+    if any("settings" in module for module in settings):
+        out["module_settings"] = settings
     return out
 
 
@@ -260,23 +267,61 @@ def _from_masshunter_method(path):
     return {"monitored_compounds": compounds} if compounds else {}
 
 
-def _modules(sections):
-    """The instrument modules, read from the method's section headers."""
+def _module_sections(sections):
+    """(section, name, model) of each instrument module, from the method's
+    section headers, in the method's order."""
     acquisition = _section(sections, "Acquisition Method")
     container = acquisition["sections"] if acquisition else sections
-    modules = []
     for section in container:
         name = (section.get("name") or "").strip()
         match = _MODULE_RE.match(name)
         if match:
-            modules.append(
-                {"name": match.group(1).strip(),
-                 "model": match.group(2).strip()})
+            yield section, match.group(1).strip(), match.group(2).strip()
             continue
         model = (section.get("id") or "").strip()
         if name and model and model != name and _MODEL_ID_RE.match(model):
-            modules.append({"name": name, "model": model})
-    return modules
+            yield section, name, model
+
+
+def _modules(sections):
+    """The instrument modules, read from the method's section headers."""
+    return [{"name": name, "model": model}
+            for _, name, model in _module_sections(sections)]
+
+
+# The .amx driver whose table (amx.MODULES) reads a ChemStation module's
+# section. A .D keeps no driver parts, so the module is known by its name
+# ("Binary Pump", "Quat. Pump", "DAD", "Column Comp.", "HiP Sampler"); its
+# parameters carry the IDs an .amx report gives the same module.
+_DRIVERS_BY_NAME = (
+    (re.compile(r"\bpump\b", re.I), "AgilentPumpDriver"),
+    (re.compile(r"^DAD\b", re.I), "Agilent1200erDadDriver"),
+    (re.compile(r"\bcolumn\s*(comp|thermostat)", re.I),
+     "AgilentColumnCompDriver"),
+    (re.compile(r"sampler\b", re.I), "AgilentSamplerDriver"),
+)
+
+
+def _module_settings(sections):
+    """
+    Per module, its ``name``, ``model`` and, where it is a pump, DAD, column
+    compartment or sampler, its ``driver`` and the ``settings`` that
+    driver's table reads (:data:`rainbow.agilent.amx.MODULES`): the same
+    ``module_settings`` an .amx gives, so a pump's ``solvents`` and
+    ``timetable`` read alike from either.
+    """
+    out = []
+    for section, name, model in _module_sections(sections):
+        module = {"name": name, "model": model}
+        driver = next((driver for pattern, driver in _DRIVERS_BY_NAME
+                       if pattern.search(name)), None)
+        if driver:
+            module["driver"] = driver
+            settings = amx._settings(section, amx.MODULES[driver])
+            if settings:
+                module["settings"] = settings
+        out.append(module)
+    return out
 
 
 def _column_temperature(sections):

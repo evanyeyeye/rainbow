@@ -194,6 +194,36 @@ def test_a_flow_the_timetable_leaves_unchanged_is_not_stated():
     assert timetable[-1]['time'] == q(31.0, 'min')
 
 
+def test_a_binary_pump_states_its_selected_bottle(tmp_path):
+    """mango.amx's binary pump has two bottles per channel; the method
+    selects bottle 1 on both. Switched to bottle 2 on channel A, its row
+    states bottle 2's solvent and name, not bottle 1's."""
+    pump = _module(amx.read(SCAN), 'AgilentPumpDriver')['settings']
+    assert pump['solvents'][0] == {
+        'channel': 'A', 'bottle': 1, 'solvent': '5.0 % ACN in Water V.02',
+        'name': '0.1% Formic Acid pH 2.7', 'used': True,
+        'percent': q(99.0, '%')}
+    source = zipfile.ZipFile(SCAN)
+    out = tmp_path / "bottle2.amx"
+    with zipfile.ZipFile(out, "w") as package:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == 'Agilent/ReportableInformation':
+                text = data.decode('utf-8')
+                # Channel A's row is the first; only its selection changes.
+                first = text.index('SolventComposition_SelectedSolventChannel')
+                at = text.index('Ch. 1', first)
+                text = text[:at] + 'Ch. 2' + text[at + len('Ch. 1'):]
+                data = text.encode('utf-8')
+            package.writestr(info, data)
+    solvents = _module(amx.read(str(out)), 'AgilentPumpDriver')['settings'][
+        'solvents']
+    assert solvents[0]['bottle'] == 2
+    assert solvents[0]['name'] == '10 mM Amm formate pH 7'
+    assert solvents[1]['bottle'] == 1
+    assert solvents[1]['name'] == '0.1% Formic Acid pH 2.7'
+
+
 def test_a_method_with_no_timetable_states_none():
     pump = _module(amx.read(STORAGE), 'AgilentPumpDriver')['settings']
     assert 'timetable' not in pump

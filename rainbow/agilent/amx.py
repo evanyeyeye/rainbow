@@ -66,6 +66,8 @@ _TIMES = {
 #              under that name, one dict per row, in the report's order
 #   run        run-level key -> field: what the module states that rainbow
 #              states for a whole run (as a .D's acq.macaml gives it)
+#   finish     (optional) a function given the settings once read, to tidy
+#              them in place
 #   segments   (optional) a module whose settings come in segments, each its
 #              own sub-section: 'name' the list they are stated under,
 #              'section' the sub-sections' IDs (numbered), 'header' the
@@ -84,11 +86,25 @@ MODULES = {
             'FlowRampDown': 'max_flow_ramp_down',
         }),
         'tables': {
+            # A binary pump has two bottles per channel (Channel1 and
+            # Channel2, behind its solvent selection valve), each with its
+            # own solvent type and name; a row states the bottle the method
+            # selects (_selected_bottles). The solvent type is spelled
+            # ExtendedSolventType_Parameter by OpenLab and newer ChemStation
+            # pumps, SolventType_SolventName by older ChemStation ones.
             'solvents': {
                 'SolventComposition_Channel': 'channel',
                 'SolventComposition_Channel1ExtendedSolventType_Parameter':
-                    'solvent',
-                'SolventComposition_Channel1UserName': 'name',
+                    'solvent_1',
+                'SolventComposition_Channel1SolventType_SolventName':
+                    'solvent_1',
+                'SolventComposition_Channel1UserName': 'name_1',
+                'SolventComposition_Channel2ExtendedSolventType_Parameter':
+                    'solvent_2',
+                'SolventComposition_Channel2SolventType_SolventName':
+                    'solvent_2',
+                'SolventComposition_Channel2UserName': 'name_2',
+                'SolventComposition_SelectedSolventChannel': 'bottle',
                 'SolventComposition_Used': 'used',
                 'SolventComposition_Percentage': 'percent',
             },
@@ -103,6 +119,7 @@ MODULES = {
             },
         },
         'run': {'flow_rate': 'flow_rate', 'run_time': 'stop_time'},
+        'finish': lambda settings: _selected_bottles(settings),
     },
     'Agilent1200erDadDriver': {
         'settings': dict(_TIMES, **{
@@ -470,7 +487,41 @@ def _settings(section, table):
         found = _segments(section, segments)
         if found:
             settings[segments['name']] = found
+    if table.get('finish'):
+        table['finish'](settings)
     return settings
+
+
+# A solvent row's selected bottle as the report writes it: "Ch. 2".
+_BOTTLE_RE = re.compile(r'(\d)\s*$')
+_SOLVENT_FIELDS = ('channel', 'bottle', 'solvent', 'name', 'used', 'percent')
+
+
+def _selected_bottles(settings):
+    """
+    Each solvent row's ``solvent`` and ``name``: those of the bottle the
+    method selects, else of bottle 1. Where the pump has two bottles per
+    channel, the row also states which (``bottle``, 1 or 2). The other
+    bottle's are dropped: the pump does not draw on it.
+    """
+    rows = []
+    for row in settings.get('solvents', []):
+        selected = row.pop('bottle', None)
+        two = selected is not None or 'solvent_2' in row or 'name_2' in row
+        match = _BOTTLE_RE.search(selected) \
+            if isinstance(selected, str) else None
+        bottle = int(match.group(1)) if match else 1
+        out = dict(row)
+        for field in ('solvent', 'name'):
+            for n in (1, 2):
+                value = out.pop('%s_%d' % (field, n), None)
+                if n == bottle and value is not None:
+                    out[field] = value
+        if two:
+            out['bottle'] = bottle
+        rows.append({key: out[key] for key in _SOLVENT_FIELDS if key in out})
+    if rows:
+        settings['solvents'] = rows
 
 
 def _rows(section, fields, label=None):

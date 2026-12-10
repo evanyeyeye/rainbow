@@ -3,6 +3,23 @@
 All notable changes to `rainbow-api` are documented here. This project adheres
 to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **A ChemStation .D's pump gradient and solvents.** A .D's metadata now has
+  `module_settings`, read from its `acq.macaml` with the same driver tables
+  as an OpenLab `.amx`: the pump's `solvents` and `timetable` (time, %A to
+  %D, flow), and the DAD's, column compartment's and sampler's settings,
+  in the keys an `.amx` gives them. The older ChemStation spelling of the
+  solvent type (`SolventType_SolventName`) is read too. Checked on red.D and
+  on a ChemStation 1260 LC/MS run with a G1312B binary pump.
+
+### Fixed
+- **A binary pump's selected bottle.** A binary pump has two bottles per
+  channel. A solvent row of an `.amx` (or now a .D) stated bottle 1's
+  solvent type and name whatever the method selected; it now states the
+  selected bottle's, and which it is (`bottle`: 1 or 2).
+
 ## [1.9.0] - 2026-12-09
 
 ### Added
