@@ -289,35 +289,24 @@ def _modules(sections):
             for _, name, model in _module_sections(sections)]
 
 
-# The .amx driver whose table (amx.MODULES) reads a ChemStation module's
-# section. A .D keeps no driver parts, so the module is known by its name
-# ("Binary Pump", "Quat. Pump", "DAD", "Column Comp.", "HiP Sampler"); its
-# parameters carry the IDs an .amx report gives the same module.
-_DRIVERS_BY_NAME = (
-    (re.compile(r"\bpump\b", re.I), "AgilentPumpDriver"),
-    (re.compile(r"^DAD\b", re.I), "Agilent1200erDadDriver"),
-    (re.compile(r"\bcolumn\s*(comp|thermostat)", re.I),
-     "AgilentColumnCompDriver"),
-    (re.compile(r"sampler\b", re.I), "AgilentSamplerDriver"),
-)
-
-
 def _module_settings(sections):
     """
-    Per module, its ``name``, ``model`` and, where it is a pump, DAD, column
-    compartment or sampler, its ``driver`` and the ``settings`` that
+    Per module, its ``name``, ``model`` and, where its name tells its
+    driver (:func:`rainbow.agilent.amx.driver_named`: a pump, DAD, VWD,
+    column compartment or sampler), its ``driver`` and the ``settings`` that
     driver's table reads (:data:`rainbow.agilent.amx.MODULES`): the same
     ``module_settings`` an .amx gives, so a pump's ``solvents`` and
-    ``timetable`` read alike from either.
+    ``timetable`` read alike from either. A .D keeps no driver parts; its
+    module sections carry the parameter IDs an .amx report gives.
     """
     out = []
     for section, name, model in _module_sections(sections):
         module = {"name": name, "model": model}
-        driver = next((driver for pattern, driver in _DRIVERS_BY_NAME
-                       if pattern.search(name)), None)
+        driver = amx.driver_named(name)
         if driver:
             module["driver"] = driver
-            settings = amx._settings(section, amx.MODULES[driver])
+            table = amx.MODULES.get(driver)
+            settings = amx._settings(section, table) if table else None
             if settings:
                 module["settings"] = settings
         out.append(module)

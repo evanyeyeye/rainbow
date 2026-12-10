@@ -19,6 +19,13 @@ to [Semantic Versioning](https://semver.org/).
   channel. A solvent row of an `.amx` (or now a .D) stated bottle 1's
   solvent type and name whatever the method selected; it now states the
   selected bottle's, and which it is (`bottle`: 1 or 2).
+- **An integrated LC's modules (1220 Infinity II).** Its `.amx` report states
+  every module as the system's type (G4290B) while its driver parts record
+  each component's (G4281B pump, G4282B sampler, ...), so no module was
+  matched to a driver and none had settings. A module whose type no driver
+  part records is now matched by its name (`amx.driver_named`: "Grad. Pump",
+  "Sampler", "Column Oven", "VWD"), among the method's own driver parts.
+  Checked on OpenLab runs from two 1220 Infinity II LCs.
 
 ## [1.9.0] - 2026-12-09
 

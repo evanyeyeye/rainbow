@@ -28,7 +28,10 @@ and its analog attenuation ``10`` as ``1000 mAU``; and no driver part states a
 unit. So the driver parts are read for which modules the method drives (the
 driver's name and the module type it records: its root's ``ModuleType``, or
 for a single quad's ``<MSAcqMethod>`` its ``<msModel>``), and the report for
-what each is set to.
+what each is set to. An integrated LC's report gives every module the
+system's type (a 1220 Infinity II: G4290B) where its driver parts record each
+component's own (the pump G4281B, the sampler G4282B); a module no driver part
+records the type of is matched to a driver by its name (:func:`driver_named`).
 
 What a module's report section states is read by its driver's table in
 :data:`MODULES`: the ACAML parameter IDs read, each to the field it is
@@ -446,9 +449,10 @@ def _modules(sections, drivers):
         model = own.get('ModuleType')
         if not model:
             continue
-        module = {'name': own.get('ModuleDisplayName') or None,
+        name = own.get('ModuleDisplayName') or None
+        module = {'name': name,
                   'model': model,
-                  'driver': _driver_of(drivers, model, own.get('Order'))}
+                  'driver': _driver_of(drivers, model, own.get('Order'), name)}
         module = {key: value for key, value in module.items() if value}
         table = MODULES.get(module.get('driver'))
         if table:
@@ -459,14 +463,43 @@ def _modules(sections, drivers):
     return modules
 
 
-def _driver_of(drivers, model, order):
+def _driver_of(drivers, model, order, name=None):
     """The driver of a module: by its type and order, else by its type alone
-    where one driver part records that type."""
+    where one driver part records that type. Where no driver part records
+    its type (an integrated LC's modules, all stated as the system's type),
+    by its name, where the method has a part of that driver."""
     if (model, order) in drivers:
         return drivers[(model, order)]
     of_type = [driver for (kind, _), driver in drivers.items()
                if kind == model]
-    return of_type[0] if len(of_type) == 1 else None
+    if of_type:
+        return of_type[0] if len(of_type) == 1 else None
+    driver = driver_named(name)
+    return driver if driver in drivers.values() else None
+
+
+# A module's driver as its name tells it, for where nothing else does: an
+# integrated LC's modules in an .amx, and every module of a .D (which keeps
+# no driver parts). Names as the report gives them: "Quat. Pump",
+# "Binary Pump", "Grad. Pump", "DAD", "VWD", "Column Comp.", "Column Oven",
+# "Sampler", "HiP Sampler".
+_DRIVERS_BY_NAME = (
+    (re.compile(r'\bpump\b', re.I), 'AgilentPumpDriver'),
+    (re.compile(r'^DAD\b', re.I), 'Agilent1200erDadDriver'),
+    (re.compile(r'^VWD\b', re.I), 'AgilentVwdDriver'),
+    (re.compile(r'\bcolumn\s*(comp|thermostat|oven)', re.I),
+     'AgilentColumnCompDriver'),
+    (re.compile(r'sampler\b', re.I), 'AgilentSamplerDriver'),
+)
+
+
+def driver_named(name):
+    """
+    The driver of an Agilent LC module, from its name as a method report
+    gives it ("Quat. Pump" is ``AgilentPumpDriver``), or None.
+    """
+    return next((driver for pattern, driver in _DRIVERS_BY_NAME
+                 if pattern.search(name or '')), None)
 
 
 def _settings(section, table):

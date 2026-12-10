@@ -224,6 +224,66 @@ def test_a_binary_pump_states_its_selected_bottle(tmp_path):
     assert solvents[1]['name'] == '0.1% Formic Acid pH 2.7'
 
 
+def _as_integrated_lc(source, out):
+    """A copy of an .amx whose report states every module as one system's
+    type, G4290B, as a 1220 Infinity II's does; its driver parts keep each
+    component's own."""
+    import re
+    source = zipfile.ZipFile(source)
+    with zipfile.ZipFile(out, "w") as package:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == 'Agilent/ReportableInformation':
+                data = re.sub(rb'(<ID>ModuleType</ID>\s*<Value>)[^<]*(</Value>)',
+                              rb'\g<1>G4290B\g<2>', data)
+            package.writestr(info, data)
+    return str(out)
+
+
+def test_an_integrated_lcs_modules_are_matched_to_drivers_by_name(tmp_path):
+    original = amx.read(GLUCOSINOLATES)['module_settings']
+    integrated = amx.read(_as_integrated_lc(
+        GLUCOSINOLATES, tmp_path / "1220.amx"))['module_settings']
+    assert [m['model'] for m in integrated] == ['G4290B'] * len(original)
+    # Each module its name tells the driver of reads as it did by its type;
+    # the fraction collector's name tells none, so it is listed with none.
+    named = [m for m in original if amx.driver_named(m['name'])]
+    assert len(named) == 4
+    assert [(m['name'], m.get('driver'), m.get('settings'))
+            for m in integrated if amx.driver_named(m['name'])] == \
+        [(m['name'], m['driver'], m.get('settings')) for m in named]
+    [fraction] = [m for m in integrated if m['name'] == 'Fraction Collector']
+    assert 'driver' not in fraction
+    pump = _module({'module_settings': integrated}, 'AgilentPumpDriver')
+    assert pump['settings']['timetable'][0]['flow_rate'] == q(1.0, 'mL/min')
+
+
+def test_a_module_named_for_a_driver_the_method_lacks_has_none(tmp_path):
+    """Matching by name is only among the method's own driver parts."""
+    out = tmp_path / "nopump.amx"
+    source = zipfile.ZipFile(_as_integrated_lc(
+        GLUCOSINOLATES, tmp_path / "1220.amx"))
+    with zipfile.ZipFile(out, "w") as package:
+        for info in source.infolist():
+            if 'AgilentPumpDriver' not in info.filename:
+                package.writestr(info, source.read(info))
+    modules = amx.read(str(out))['module_settings']
+    [pump] = [m for m in modules if 'Pump' in m['name']]
+    assert 'driver' not in pump and 'settings' not in pump
+
+
+def test_driver_named():
+    assert amx.driver_named('Grad. Pump') == 'AgilentPumpDriver'
+    assert amx.driver_named('Binary Pump') == 'AgilentPumpDriver'
+    assert amx.driver_named('Column Oven') == 'AgilentColumnCompDriver'
+    assert amx.driver_named('Column Comp.') == 'AgilentColumnCompDriver'
+    assert amx.driver_named('HiP Sampler') == 'AgilentSamplerDriver'
+    assert amx.driver_named('VWD') == 'AgilentVwdDriver'
+    assert amx.driver_named('DAD') == 'Agilent1200erDadDriver'
+    assert amx.driver_named('Valve') is None
+    assert amx.driver_named(None) is None
+
+
 def test_a_method_with_no_timetable_states_none():
     pump = _module(amx.read(STORAGE), 'AgilentPumpDriver')['settings']
     assert 'timetable' not in pump
