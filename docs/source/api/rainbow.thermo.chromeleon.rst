@@ -13,4 +13,6 @@ rainbow.thermo.chromeleon
       method_devices
       method_steps
       read
+      read_injections
       read_metadata
+      signal

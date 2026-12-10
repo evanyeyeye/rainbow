@@ -8,10 +8,17 @@ Tests for the Thermo readers: Finnigan .raw (MS) and Chromeleon backups
   is the same injection's CAD channel (see test_aia.py). Anonymised: see
   tests/inputs/README_chromeleon.md.
 
-No real .cmbx is bundled (the one the reader was worked out from names a
-client), so the backup reader is tested on one built here with the same
-structure. Set RAINBOW_CHROMELEON_EXAMPLES to a folder of real Chromeleon
-files (.cmbx, Thermo .raw, .cdf) to check those too.
+- tests/inputs/chromeleon/jade.cmbx: a Chromeleon backup of one injection
+  of another such run, holding its seven channels (CAD_1 and the CAD's
+  background current, two pump pressures, three temperatures) as the real
+  backup holds them, byte for byte, with their real records, in a sequence
+  and injection written for the test. jade.cdf is the same injection's CAD
+  channel as Chromeleon's AIA export, anonymised.
+
+The real backups name clients, so they are not bundled; the other parts of
+the backup reader are tested on backups built here with the same structure.
+Set RAINBOW_CHROMELEON_EXAMPLES to a folder of real Chromeleon files (.cmbx,
+Thermo .raw, .cdf) to check those too.
 """
 import glob
 import io
@@ -32,6 +39,8 @@ from rainbow.thermo import chromeleon, finnigan
 INPUTS = os.path.join("tests", "inputs", "chromeleon")
 IVORY = os.path.join(INPUTS, "ivory.raw")
 IVORY_CDF = os.path.join(INPUTS, "ivory.cdf")
+JADE = os.path.join(INPUTS, "jade.cmbx")
+JADE_CDF = os.path.join(INPUTS, "jade.cdf")
 
 # Where the version and the first scan index entry are, in ivory.raw.
 _VERSION_OFFSET = 0x24
@@ -401,7 +410,8 @@ def test_backup_through_rainbow(tmp_path):
     assert metadata["metadata"]["vendor"] == "Thermo Fisher Scientific"
     assert metadata["metadata"]["software"] == "Chromeleon 7.3.1.6889"
     assert metadata["metadata"]["sequences"][0]["name"] == "Demo sequence"
-    with pytest.raises(Exception, match="rb.read_metadata"):
+    # Its one injection has an audit trail and no channels: no run to read.
+    with pytest.raises(Exception, match="no injection data.*rb.read_metadata"):
         rb.read(path)
     renamed = str(tmp_path / "backup")
     shutil.copy(path, renamed)
@@ -433,6 +443,249 @@ def test_not_a_backup(tmp_path):
         chromeleon.read(path)
 
 
+# Backup channels -----------------------------------------------------------
+
+_CHANNELS = ["Background_Current", "CAD_1", "CC_Temp", "Lower_Pump_Pressure",
+             "PCC_Temp", "PrehtLeft_Temp", "Upper_Pump_Pressure"]
+
+
+def _records(path):
+    """Each channel's record, by name, as the backup states it."""
+    backup = chromeleon.read(path)
+    injection, = backup["sequences"][0]["injections"]
+    return {channel["name"]: channel for channel in injection["channels"]}
+
+
+def test_backup_cad_matches_the_aia_export():
+    datadir = rb.read(JADE)
+    assert rb._detect_vendor(JADE) == "thermo"
+    cad = datadir.get_file("CAD_1")
+    assert cad.detector == "CAD"
+    assert cad.metadata == {"signal": "CAD_1", "unit": "pA",
+                            "quantity": "Current", "device": "CAD",
+                            "sampling_rate": 10.0}
+    export = rb.read(JADE_CDF).get_file("CAD_1")
+    assert cad.data.shape == export.data.shape == (3601, 1)
+    # The backup keeps float64; the export writes float32.
+    assert np.array_equal(cad.data.astype(np.float32), export.data)
+    np.testing.assert_allclose(cad.xlabels, export.xlabels, atol=1e-12)
+    assert cad.xlabels[0] == 0.0 and cad.xlabels[-1] == 6.0
+
+
+def test_backup_channels_match_their_records():
+    records = _records(JADE)
+    datadir = rb.read(JADE, telemetry=True)
+    files = {f.name: f for f in datadir.datafiles + datadir.analog}
+    assert sorted(files) == _CHANNELS
+    for name, datafile in files.items():
+        record = records[name]
+        assert datafile.data.shape == (record["points"], 1), name
+        assert datafile.data.min() == pytest.approx(record["minimum"],
+                                                    rel=1e-12), name
+        assert datafile.data.max() == pytest.approx(record["maximum"],
+                                                    rel=1e-12), name
+        assert datafile.xlabels[-1] == pytest.approx(record["end_time"])
+        assert np.all(np.diff(datafile.xlabels) > 0), name
+        assert datafile.metadata["unit"] == record["unit"]
+
+
+def test_backup_pressure_is_lossless():
+    pressure = rb.read(JADE, requested_files=["Lower_Pump_Pressure"])
+    datafile, = pressure.analog
+    assert datafile.name == "Lower_Pump_Pressure"
+    assert datafile.detector is None
+    assert datafile.metadata == {
+        "signal": "Lower_Pump_Pressure", "unit": "bar",
+        "quantity": "Pressure", "device": "Analytical_Pump",
+        "sampling_rate": 100.0}
+    values = datafile.data[:, 0]
+    # Stored as hundredths of a bar: each value is the float64 nearest to
+    # its two-decimal number.
+    assert np.array_equal(values, np.round(values * 100) / 100)
+    assert (values.min(), values.max()) == (205.53, 420.96)
+
+
+def test_backup_telemetry_flag():
+    datadir = rb.read(JADE)
+    assert [f.name for f in datadir.datafiles] == ["CAD_1"]
+    assert datadir.analog == []
+    with_traces = rb.read(JADE, telemetry=True)
+    assert [f.name for f in with_traces.datafiles] == ["CAD_1"]
+    assert len(with_traces.analog) == 6
+    assert rb.read(JADE, requested_files=["cad_1"]).datafiles[0].name == \
+        "CAD_1"
+
+
+def test_backup_run_metadata():
+    metadata = rb.read(JADE).metadata
+    assert {k: v for k, v in metadata.items() if k != "audit_trail"} == {
+        "vendor": "Thermo Fisher Scientific", "format": "cmbx",
+        "software": "Chromeleon 7.3.1.6889",
+        "sample_name": "SST_Sample_Anon02",
+        "date": "2024-07-18T09:41:00+01:00",
+        "injection_volume": {"value": 0.5, "unit": "uL"},
+        "acq_method": "Method A", "processing_method": "Processing A",
+        "injection_type": "Unknown", "status": "Finished", "vial": "R:A2",
+        "url": "chrom://labpc00001/Vault/Demo sequence.seq/1.smp",
+        "sequence": "Demo sequence", "instrument": "Vanquish",
+        "controller": "labpc00001",
+        "run_time": {"value": 6.0, "unit": "min"}}
+    assert metadata["audit_trail"][0]["message"] == "Inject"
+    # The AIA export states the same injection time and volume.
+    export = rb.read_metadata(JADE_CDF)["metadata"]
+    assert export["injection_volume"] == metadata["injection_volume"]
+    import datetime as dt
+    assert dt.datetime.fromisoformat(export["date"]) == \
+        dt.datetime.fromisoformat(metadata["date"])
+
+
+def test_backup_metadata_lists_channels():
+    metadata = rb.read_metadata(JADE)
+    assert sorted(metadata["datafiles"]) == _CHANNELS
+    injection, = metadata["metadata"]["sequences"][0]["injections"]
+    assert injection["injection_volume"] == 0.5
+    assert injection["instrument_method"] == "Method A"
+    assert injection["processing_method"] == "Processing A"
+    cad = next(c for c in injection["channels"] if c["name"] == "CAD_1")
+    assert cad["unit"] == "pA" and cad["device"] == "CAD"
+    assert cad["points"] == 3601 and cad["end_time"] == 6.0
+
+
+def test_backup_peaks_warns():
+    with pytest.warns(UserWarning, match="Chromeleon backup holds no"):
+        datadir = rb.read(JADE, peaks=True)
+    assert datadir.peaks == []
+
+
+def _rebuild(source, path, edit=lambda xml: xml, extra=()):
+    """Copies a backup with its header.xml edited and members added."""
+    with zipfile.ZipFile(source) as archive, \
+            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in archive.namelist():
+            data = archive.read(name)
+            if name == "header.xml":
+                data = edit(data.decode("utf-8")).encode("utf-8")
+            out.writestr(name, data)
+        for name, data in extra:
+            out.writestr(name, data)
+    return str(path)
+
+
+def test_backup_with_mass_spectra(tmp_path):
+    with open(IVORY, "rb") as f:
+        raw = f.read()
+    element = ('<ChromeleonElement Id="30" Name="ISQEC" ItemType='
+               '"Dionex.Chromeleon.Data.MSRawItem" RawDataFilename="30_ms.raw"'
+               ' />')
+    path = _rebuild(JADE, tmp_path / "ms.cmbx",
+                    lambda xml: xml.replace('<ChromeleonElement Id="9"',
+                                            element + '<ChromeleonElement '
+                                            'Id="9"'),
+                    [("30_ms.raw", raw)])
+    datadir = rb.read(path)
+    assert [f.name for f in datadir.datafiles] == ["CAD_1", "MS"]
+    ms = datadir.get_file("MS")
+    expected = rb.read(IVORY).get_file("MS")
+    assert np.array_equal(ms.data, expected.data)
+    assert np.array_equal(ms.ylabels, expected.ylabels)
+    assert ms.metadata == expected.metadata
+    assert datadir.metadata["ms_instrument"]["instrument_model"] == "ISQ EC"
+    assert "ISQEC" in rb.read_metadata(path)["datafiles"]
+    recorded = rb.read(path, bin_width="recorded").get_file("MS")
+    assert isinstance(recorded, finnigan.PerScanDataFile)
+
+
+def test_backup_of_several_injections_is_a_sequence(tmp_path):
+    def second(xml):
+        start = xml.index('<ChromeleonElement Id="2"')
+        end = xml.index('<ChromeleonElement Id="4"')
+        injection = xml[start:end].replace('Name="SST_Sample_Anon02"',
+                                           'Name="Second"', 1)
+        return xml[:end] + injection + xml[end:]
+    path = _rebuild(JADE, tmp_path / "two.cmbx", second)
+    with pytest.raises(Exception, match="2 injections.*rb.read_sequence"):
+        rb.read(path)
+    sequence = rb.read_sequence(path)
+    assert [i.name for i in sequence.injections] == [
+        "SST_Sample_Anon02", "Second"]
+    assert sequence.metadata["injection_count"] == 2
+    assert sequence.metadata["software"] == "Chromeleon 7.3.1.6889"
+    assert "injections" not in sequence.metadata["sequences"][0]
+    first, other = sequence.injections
+    assert np.array_equal(first.get_file("CAD_1").data,
+                          other.get_file("CAD_1").data)
+    assert sequence["Second"].metadata["sample_name"] == "Second"
+
+
+def test_read_sequence_of_one_backup():
+    sequence = rb.read_sequence(JADE, telemetry=True)
+    injection, = sequence.injections
+    assert injection.name == "SST_Sample_Anon02"
+    assert len(injection.analog) == 6
+    with pytest.warns(UserWarning, match="no integrated peaks"):
+        rb.read_sequence(JADE, peaks=True)
+
+
+def _signed(value, end=False):
+    """A sign-magnitude varint, as a channel's sections write them."""
+    magnitude = abs(value)
+    first = (magnitude & 0x3F) | (0x40 if value < 0 or end else 0)
+    magnitude >>= 6
+    out = bytearray([first | (0x80 if magnitude else 0)])
+    while magnitude:
+        byte = magnitude & 0x7F
+        magnitude >>= 7
+        out.append(byte | (0x80 if magnitude else 0))
+    return bytes(out)
+
+
+def _section(tag, body):
+    return tag + struct.pack("<Q", len(body) + 16) + body
+
+
+def test_signal_sections():
+    # A PtsDDCmp section of (time, value) float64 pairs.
+    pairs = np.array([[0.0, 1.5], [0.1, -2.25], [0.2, 1e-9]])
+    stream = lzma.compress(pairs.tobytes(), format=lzma.FORMAT_RAW,
+                           filters=[{"id": lzma.FILTER_LZMA2,
+                                     "dict_size": 1 << 20}])
+    lzma_body = (_signed(1) + _signed(0) + _signed(pairs.nbytes)
+                 + _signed(len(stream) + 1) + b"\x08" + stream)
+    # A PtsLDiff section of hundredths, 600 points a minute, with
+    # differences that need several bytes and go both ways.
+    values = [12345, 12345 + 100000, 12345 + 100000 - 7, -3, 0]
+    delta_body = struct.pack("<d", 0.3) + b"".join(
+        _signed(v) for v in (1, 600, 1, 100, values[0])) + b"".join(
+        _signed(b - a) for a, b in zip(values, values[1:])) + _signed(
+        0, end=True)
+    blob = (_section(b"SignHdr\x00", b"\x01\x02")
+            + _section(b"PtsDDCmp", lzma_body)
+            + _section(b"PtsLDiff", delta_body))
+    times, data = chromeleon.signal(blob)
+    np.testing.assert_array_equal(times[:3], pairs[:, 0])
+    np.testing.assert_array_equal(data[:3], pairs[:, 1])
+    np.testing.assert_allclose(times[3:], 0.3 + np.arange(5) / 600)
+    np.testing.assert_array_equal(data[3:], np.array(values) / 100)
+    with pytest.raises(ValueError, match="unknown channel section"):
+        chromeleon.signal(_section(b"SignHdr\x00", b"") + _section(
+            b"PtsOther", b"\x00"))
+    with pytest.raises(ValueError, match="not a Chromeleon channel"):
+        chromeleon.signal(b"\x00" * 32)
+
+
+def test_undecodable_channel_warns(tmp_path):
+    def corrupt(xml):
+        return xml.replace('RawDataFilename="3_094101097.raw"',
+                           'RawDataFilename="bad.raw"')
+    path = _rebuild(JADE, tmp_path / "bad.cmbx", corrupt,
+                    [("bad.raw", b"SignHdr\x00" + struct.pack("<Q", 16)
+                      + _section(b"PtsDDCmp", b"\x01\x00\x10\x05\x08"
+                                 + b"\xff" * 4))])
+    with pytest.warns(UserWarning, match="CAD_1 .*cannot be decoded"):
+        datadir = rb.read(path)
+    assert datadir.datafiles == []
+
+
 # Real files from elsewhere -------------------------------------------------
 
 def test_examples_folder():
@@ -447,10 +700,26 @@ def test_examples_folder():
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 backup = chromeleon.read(path)
+                runs = chromeleon.read_injections(path, telemetry=True)
             assert backup["sequences"], path
             for sequence in backup["sequences"]:
                 for method in sequence["instrument_methods"]:
                     assert method["steps"], (path, method["name"])
+            # Each channel holds the points, and spans the values, its
+            # record states.
+            records = {c["name"]: c for s in backup["sequences"]
+                       for i in s["injections"]
+                       for c in i.get("channels", [])}
+            for _, datafiles, _ in runs:
+                for datafile in datafiles:
+                    record = records.get(datafile.name)
+                    if record is None:
+                        continue
+                    assert len(datafile.xlabels) == record["points"], path
+                    assert datafile.data.min() == pytest.approx(
+                        record["minimum"], rel=1e-9), (path, datafile.name)
+                    assert datafile.data.max() == pytest.approx(
+                        record["maximum"], rel=1e-9), (path, datafile.name)
             checked += 1
         elif finnigan.is_finnigan(path):
             with warnings.catch_warnings():

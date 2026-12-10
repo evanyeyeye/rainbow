@@ -11,10 +11,9 @@ as the ISQ EC, export:
 * the MS data as a Thermo :code:`.raw`, the format Chromeleon stores mass
   spectra in. Xcalibur writes the same format.
 
-A Chromeleon backup (:code:`.cmbx`) holds the sequence, its injections, the
-instrument methods and each injection's audit trail, all of which
-**rainbow** reads. The layout of a chromatogram channel inside a backup has
-not been seen yet, so the signals themselves come from the exports above.
+A Chromeleon backup (:code:`.cmbx`) holds the same data, so it can be read
+instead: the sequence, its injections, each injection's channels and mass
+spectra, the instrument methods and the audit trails.
 
 .. toctree::
    :maxdepth: 1
@@ -32,6 +31,11 @@ not been seen yet, so the signals themselves come from the exports above.
    cad = rb.read("Run 1.cdf", peaks=True)
    cad.get_file("CAD_1"), cad.peaks  # signal, and Chromeleon's peak table
 
+   run = rb.read("Run 1.cmbx")        # a backup of one injection
+   run.get_file("CAD_1"), run.get_file("MS")
+   rb.read("Run 1.cmbx", telemetry=True).analog  # pressures, temperatures
+   sequence = rb.read_sequence("Sequence.cmbx")  # a backup of several
+
    backup = rb.read_metadata("Sequence.cmbx")["metadata"]
    for sequence in backup["sequences"]:
        for injection in sequence["injections"]:
@@ -46,10 +50,13 @@ not been seen yet, so the signals themselves come from the exports above.
      - Formats
    * - MS
      - :doc:`Thermo .raw <thermo/raw>` (centroid scans, one DataFile per scan
-       event)
+       event), or a :doc:`backup <thermo/cmbx>`, which holds the same file
    * - UV, CAD, FLD, ELSD, RID
-     - :doc:`AIA .cdf <aia>`, one channel per file, the detector read from
-       the channel's name (:code:`UV_VIS_1`, :code:`CAD_1`, ...)
-   * - Metadata only
-     - :doc:`Chromeleon .cmbx <thermo/cmbx>` (sequence, injections,
-       instrument methods, audit trails)
+     - :doc:`AIA .cdf <aia>`, one channel per file, or a :doc:`backup
+       <thermo/cmbx>`, every channel; the detector is read from the
+       channel's name (:code:`UV_VIS_1`, :code:`CAD_1`, ...)
+   * - Pressures, temperatures
+     - A :doc:`backup <thermo/cmbx>`, with :code:`telemetry=True`
+   * - Metadata
+     - A :doc:`backup <thermo/cmbx>` (sequence, injections, instrument
+       methods, audit trails)

@@ -9,6 +9,7 @@ rainbow.thermo.finnigan
 
       is_finnigan
       read
+      read_bytes
       read_metadata
 
    .. rubric:: Classes

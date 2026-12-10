@@ -18,26 +18,30 @@ a backup Chromeleon 7.3 wrote of a Vanquish sequence with CAD and ISQ EC
 detectors. See :doc:`/thermo/cmbx` for the format.
 
 What is read: the sequence (name, instrument, controller, Chromeleon
-version), each injection (name, type, status, position, injection time,
-instrument method), each instrument method as Chromeleon's timed steps (the
-script its method editor shows) and each injection's audit trail.
+version), each injection (name, type, status, position, injection time and
+volume, instrument and processing method), each instrument method as
+Chromeleon's timed steps (the script its method editor shows), each
+injection's audit trail and its raw data: every channel (a detector signal
+such as ``CAD_1`` or ``UV_VIS_1``, and the instrument's pressure and
+temperature traces) and the mass spectra, which a backup keeps as a Thermo
+.raw file. :func:`read_injections` reads those as DataDirectories.
 
-Not read: chromatogram channel data. The one backup this reader was worked
-out from holds a single shutdown blank, whose raw data is its audit trail
-alone, so the layout of a channel's signal in a backup has not been seen. A
-backup whose items list raw data other than audit trails says so in a
-warning. Export the channels as AIA (.cdf) and the MS data as Thermo .raw
-to read the signals.
+Not read: peaks (a backup stores none; Chromeleon integrates when it shows
+a chromatogram), processing methods, report templates and layouts, and raw
+data of any kind other than the above, which a warning names.
 
 """
 import datetime as dt
 import lzma
 import os
+import re
 import struct
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+
+import numpy as np
 
 
 _HEADER = "header.xml"
@@ -47,6 +51,17 @@ _HEADER = "header.xml"
 # that byte from the magic, by magic.
 _DICTIONARY_BYTE = {b"DIAC": 16, b"CpXm": 8, b"CpAu": 20}
 _GZIP = b"\x1f\x8b\x08"
+
+# A channel's raw data: tagged sections, each an eight-byte tag and a uint64
+# size that counts the tag and itself.
+_SIGNAL_MAGIC = b"SignHdr\x00"
+_LZMA_POINTS = b"PtsDDCmp"
+_DELTA_POINTS = b"PtsLDiff"
+
+# The raw data items rainbow reads, by the end of their ItemType.
+_SIGNAL_ITEM = ".Data.Signal"
+_MS_ITEM = ".Data.MSRawItem"
+_AUDIT_ITEM = ".Data.AuditTrail"
 
 # The .NET FILETIME epoch, which CreationDate counts 100 ns ticks from.
 _FILETIME_EPOCH = dt.datetime(1601, 1, 1, tzinfo=dt.timezone.utc)
@@ -309,6 +324,139 @@ def audit_trail(blob):
     return messages
 
 
+# Channels ------------------------------------------------------------------
+
+def _signed(blob, offset):
+    """
+    A sign-magnitude varint, as a channel's sections write their integers:
+    the first byte holds the sign (bit 6) and six bits of magnitude, each
+    further byte seven more, and bit 7 says another byte follows.
+
+    Returns:
+        ``(value, offset, negative_zero)``: a negative zero ends a list.
+
+    """
+    if offset >= len(blob):
+        raise ValueError("truncated channel section")
+    byte = blob[offset]
+    offset += 1
+    negative = bool(byte & 0x40)
+    value, shift = byte & 0x3F, 6
+    while byte & 0x80:
+        if offset >= len(blob):
+            raise ValueError("truncated channel section")
+        byte = blob[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+    return (-value if negative else value), offset, negative and value == 0
+
+
+def _sections(blob):
+    """The (tag, body) sections of a channel's raw data."""
+    offset = 0
+    while offset < len(blob):
+        if offset + 16 > len(blob):
+            raise ValueError("truncated channel section header")
+        tag = blob[offset:offset + 8]
+        size, = struct.unpack_from("<Q", blob, offset + 8)
+        if size < 16 or offset + size > len(blob):
+            raise ValueError("channel section runs past the end of the data")
+        yield tag, blob[offset + 16:offset + size]
+        offset += size
+
+
+def _lzma_points(body):
+    """
+    A ``PtsDDCmp`` section: a version and a flag, the uncompressed and the
+    compressed size, then the LZMA2 dictionary-size byte and an LZMA2 stream
+    of (time in minutes, value) float64 pairs.
+    """
+    offset = 0
+    for _ in range(2):              # version 1, then 0
+        _, offset, _ = _signed(body, offset)
+    size, offset, _ = _signed(body, offset)
+    packed, offset, _ = _signed(body, offset)
+    if packed != len(body) - offset:
+        raise ValueError("PtsDDCmp sizes disagree with the section")
+    data, _ = _lzma2(body, offset + 1)
+    if len(data) != size or size % 16:
+        raise ValueError("PtsDDCmp data is not whole (time, value) pairs")
+    pairs = np.frombuffer(data, dtype="<f8").reshape(-1, 2)
+    return pairs[:, 0], pairs[:, 1]
+
+
+def _delta_points(body):
+    """
+    A ``PtsLDiff`` section, uniformly sampled integers: the first point's
+    time in minutes (float64), then sign-magnitude varints: a version, the
+    points per minute, a scale as numerator and denominator, the first
+    value, and one difference per further point, ended by a negative zero.
+    Each value is the integer times the scale, so nothing is lost.
+    """
+    if len(body) < 8:
+        raise ValueError("truncated PtsLDiff section")
+    start, = struct.unpack_from("<d", body, 0)
+    offset = 8
+    header = []
+    for _ in range(5):
+        value, offset, _ = _signed(body, offset)
+        header.append(value)
+    _, rate, numerator, denominator, first = header
+    if rate <= 0 or numerator == 0 or denominator == 0:
+        raise ValueError("PtsLDiff section has no rate or scale")
+    steps = []
+    while True:
+        value, offset, end = _signed(body, offset)
+        if end:
+            break
+        steps.append(value)
+    values = np.cumsum(np.array([first] + steps, dtype=np.int64))
+    # Divided by the scale's inverse, which is a whole number for the scales
+    # Chromeleon writes (0.01 is 100), so a value is the nearest float64 to
+    # its decimal.
+    values = values / (denominator / numerator)
+    times = start + np.arange(len(values)) / rate
+    return times, values
+
+
+def signal(blob):
+    """
+    A channel's points, from its raw data file in a backup.
+
+    The file is a ``SignHdr`` section (the channel's name and its
+    injection's id) and then sections of points, each a ``PtsDDCmp``
+    (LZMA2-compressed float64 times and values, as a detector's signal is
+    kept) or a ``PtsLDiff`` (uniformly sampled integers stored as
+    differences, as the pump pressures are).
+
+    Args:
+        blob (bytes): The channel's raw data file.
+
+    Returns:
+        ``(times, values)``: float64 arrays, the times in minutes.
+
+    """
+    blob = bytes(blob)
+    if not blob.startswith(_SIGNAL_MAGIC):
+        raise ValueError("not a Chromeleon channel")
+    times, values = [], []
+    for tag, body in _sections(blob):
+        if tag == _SIGNAL_MAGIC:
+            continue
+        if tag == _LZMA_POINTS:
+            section = _lzma_points(body)
+        elif tag == _DELTA_POINTS:
+            section = _delta_points(body)
+        else:
+            raise ValueError(f"unknown channel section {tag!r}")
+        times.append(section[0])
+        values.append(section[1])
+    if not times:
+        return np.zeros(0), np.zeros(0)
+    return np.concatenate(times), np.concatenate(values)
+
+
 # Records -------------------------------------------------------------------
 
 def _guid(value):
@@ -367,6 +515,16 @@ def _sequence(body):
     return record
 
 
+def _double(value):
+    if isinstance(value, bytes) and len(value) == 8:
+        return struct.unpack("<d", value)[0]
+    return None
+
+
+# An injection's methods (field 40), by their kind (field 40.1).
+_INJECTION_METHODS = {0: "processing_method", 1: "instrument_method"}
+
+
 def _injection(body):
     record = {"name": _text(_first(body, 28))}
     details = _first(body, 19)
@@ -379,12 +537,53 @@ def _injection(body):
         position = _text(_first(details, 5))
         if position:
             record["position"] = position
+        volume = _double(_first(details, 6))
+        if volume is not None:
+            record["injection_volume"] = volume
         time = _text(_first(details, 7, 1))
         if time:
             record["inject_time"] = time
-    method = _text(_first(body, 40, 2, 5))
-    if method:
-        record["instrument_method"] = method
+    for method in body.get(40, []):
+        method = _message(method)
+        if not method:
+            continue
+        kind = _first(method, 1)
+        name = _text(_first(method, 2, 5))
+        key = _INJECTION_METHODS.get(kind or 0)
+        if key and name and key not in record:
+            record[key] = name
+    return record
+
+
+def _channel(body):
+    """A Signal record: the channel's axes, units and device."""
+    record = {"name": _text(_first(body, 28))}
+    details = _first(body, 5, 3)
+    details = _message(details) if isinstance(details, bytes) else None
+    if details:
+        count = _first(details, 4)
+        if isinstance(count, int):
+            record["points"] = count
+        x_axis = _message(_first(details, 5) or b"") or {}
+        end = _double(_first(x_axis, 2))
+        if end is not None:
+            record["end_time"] = end
+        y_axis = _message(_first(details, 6) or b"") or {}
+        for key, number in (("minimum", 1), ("maximum", 2)):
+            value = _double(_first(y_axis, number))
+            if value is not None:
+                record[key] = value
+        for key, number in (("unit", 3), ("quantity", 4)):
+            value = _text(_first(y_axis, number))
+            if value:
+                record[key] = value
+        for key, number in (("device", 11), ("driver", 12)):
+            value = _text(_first(details, number))
+            if value:
+                record[key] = value
+    raw_id = _text(_first(body, 5, 6))
+    if raw_id:
+        record["raw_data_id"] = raw_id
     return record
 
 
@@ -427,44 +626,58 @@ def read(path):
         sequence ``{'name', 'url', 'instrument', 'controller', 'channel',
         'injections', 'instrument_methods'}``, each injection ``{'name',
         'url', 'type', 'status', 'position', 'inject_time',
-        'instrument_method', 'audit_trail'}`` and each instrument method
-        ``{'name', 'instrument', 'steps', 'devices'}``. A key the backup
-        does not state is left out.
+        'injection_volume', 'instrument_method', 'processing_method',
+        'channels', 'ms', 'audit_trail'}`` and each instrument method
+        ``{'name', 'instrument', 'steps', 'devices'}``. An injection's
+        ``channels`` describe its channels (name, unit, quantity, device,
+        points, range) without their points, which :func:`read_injections`
+        reads; ``ms`` names its mass spectra. A key the backup does not state
+        is left out.
 
     """
+    with _open(path) as archive:
+        backup, _ = _read_backup(path, archive)
+    return backup
+
+
+def _open(path):
     if not isinstance(path, str) or not os.path.isfile(path):
         raise Exception(f"{path} is not a file.")
     if not is_cmbx(path):
         raise Exception(f"{path} is not a Chromeleon backup.")
-    with zipfile.ZipFile(path) as archive:
-        header = ET.fromstring(archive.read(_HEADER))
-        names = set(archive.namelist())
-        backup = {}
-        for key, attribute in (("chromeleon_version", "GeneratorVersion"),
-                               ("description", "Description")):
-            if header.get(attribute):
-                backup[key] = header.get(attribute)
-        created = _creation_date(header.get("CreationDate"))
-        if created:
-            backup["created"] = created
+    return zipfile.ZipFile(path)
 
-        sequences = []
-        undecoded = []
-        for element in header.iter("ChromeleonElement"):
-            item_type = element.get("ItemType") or ""
-            if item_type.endswith(".Data.Sequence"):
-                sequences.append(_read_sequence(archive, names, element,
-                                                undecoded))
-        backup["sequences"] = sequences
+
+def _read_backup(path, archive):
+    """The backup as :func:`read` returns it, and the raw data of each
+    injection: a list, in sequence order, of (sequence, injection, items),
+    each item ``{'kind', 'name', 'member', 'channel'}``."""
+    header = ET.fromstring(archive.read(_HEADER))
+    names = set(archive.namelist())
+    backup = {}
+    for key, attribute in (("chromeleon_version", "GeneratorVersion"),
+                           ("description", "Description")):
+        if header.get(attribute):
+            backup[key] = header.get(attribute)
+    created = _creation_date(header.get("CreationDate"))
+    if created:
+        backup["created"] = created
+
+    sequences, raw, undecoded = [], [], []
+    for element in header.iter("ChromeleonElement"):
+        item_type = element.get("ItemType") or ""
+        if item_type.endswith(".Data.Sequence"):
+            sequences.append(_read_sequence(archive, names, element, raw,
+                                            undecoded))
+    backup["sequences"] = sequences
     if undecoded:
         warnings.warn(
             f"{os.path.basename(path)} holds raw data rainbow cannot decode "
-            f"({', '.join(sorted(set(undecoded)))}); only the sequence, "
-            f"injections, methods and audit trails are read.")
-    return backup
+            f"({', '.join(sorted(set(undecoded)))}); it is left out.")
+    return backup, raw
 
 
-def _read_sequence(archive, names, element, undecoded):
+def _read_sequence(archive, names, element, raw, undecoded):
     sequence = {"name": element.get("Name")}
     if element.get("Url"):
         sequence["url"] = element.get("Url")
@@ -486,6 +699,12 @@ def _read_sequence(archive, names, element, undecoded):
     for record in by_type.get("Injection", []):
         injection = _injection(record["body"])
         injections_by_name.setdefault(injection["name"], []).append(injection)
+    # A channel's record names its raw data file as header.xml does.
+    channels = {}
+    for record in by_type.get("Signal", []):
+        channel = _channel(record["body"])
+        if channel.get("raw_data_id"):
+            channels[channel["raw_data_id"]] = channel
 
     # The header lists the injections in sequence order, with their URLs
     # and raw data files; the records add what each one is.
@@ -501,17 +720,36 @@ def _read_sequence(archive, names, element, undecoded):
             injection["url"] = child.get("Url")
         if child.get("InjectionType") and "type" not in injection:
             injection["type"] = child.get("InjectionType")
+        items = []
         for data in child.findall("ChromeleonElement"):
             raw_name = data.get("RawDataFilename")
             if not raw_name:
                 continue
-            if (data.get("ItemType") or "").endswith(".Data.AuditTrail"):
-                if raw_name in names:
-                    injection["audit_trail"] = audit_trail(
-                        archive.read(raw_name))
+            data_type = data.get("ItemType") or ""
+            if raw_name not in names:
+                undecoded.append(f"{data_type or raw_name} (missing)")
+            elif data_type.endswith(_AUDIT_ITEM):
+                injection["audit_trail"] = audit_trail(archive.read(raw_name))
+            elif data_type.endswith(_SIGNAL_ITEM):
+                channel = dict(channels.get(data.get("RawDataFileId"), {}))
+                channel.pop("raw_data_id", None)
+                channel["name"] = data.get("Name") or channel.get("name")
+                items.append({"kind": "signal", "name": channel["name"],
+                              "member": raw_name, "channel": channel})
+            elif data_type.endswith(_MS_ITEM):
+                items.append({"kind": "ms", "name": data.get("Name"),
+                              "member": raw_name, "channel": {}})
             else:
-                undecoded.append(data.get("ItemType") or raw_name)
+                undecoded.append(data_type or raw_name)
+        channel_list = [item["channel"] for item in items
+                        if item["kind"] == "signal"]
+        if channel_list:
+            injection["channels"] = channel_list
+        ms = [item["name"] for item in items if item["kind"] == "ms"]
+        if ms:
+            injection["ms"] = ms
         injections.append(injection)
+        raw.append((sequence, injection, items))
     sequence["injections"] = injections
 
     sequence["instrument_methods"] = [
@@ -526,10 +764,11 @@ def read_metadata(path):
 
     A backup can hold several sequences of many injections, so it is not
     one run: its metadata is the backup as :func:`read` returns it, with
-    the vendor and software beside it. It holds no DataFiles rainbow reads.
+    the vendor and software beside it, and its datafiles the channels and
+    mass spectra of its injections, by name, once each.
 
     Returns:
-        dict: ``{'datafiles': [], 'metadata': {...}}``.
+        dict: ``{'datafiles': [...], 'metadata': {...}}``.
 
     """
     backup = read(path)
@@ -537,4 +776,169 @@ def read_metadata(path):
     if backup.get("chromeleon_version"):
         metadata["software"] = f"Chromeleon {backup['chromeleon_version']}"
     metadata.update(backup)
-    return {"datafiles": [], "metadata": metadata}
+    datafiles = []
+    for sequence in backup["sequences"]:
+        for injection in sequence["injections"]:
+            for name in [c["name"] for c in injection.get("channels", [])] + \
+                    injection.get("ms", []):
+                if name not in datafiles:
+                    datafiles.append(name)
+    return {"datafiles": datafiles, "metadata": metadata}
+
+
+# Injections as runs --------------------------------------------------------
+
+def _iso_time(text):
+    """Chromeleon's injection time (seven fraction digits) as ISO 8601."""
+    if not text:
+        return None
+    match = re.match(r"(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(.*)$", text)
+    if not match:
+        return text
+    base, fraction, zone = match.groups()
+    try:
+        moment = dt.datetime.fromisoformat(
+            base + (f".{fraction[:6]}" if fraction else "") + zone)
+    except ValueError:
+        return text
+    return moment.isoformat()
+
+
+def _run_metadata(backup, sequence, injection):
+    """An injection's metadata as a run's, in rainbow's usual keys."""
+    metadata = {"vendor": "Thermo Fisher Scientific", "format": "cmbx"}
+    if backup.get("chromeleon_version"):
+        metadata["software"] = f"Chromeleon {backup['chromeleon_version']}"
+    metadata["sample_name"] = injection["name"]
+    date = _iso_time(injection.get("inject_time"))
+    if date:
+        metadata["date"] = date
+    if injection.get("injection_volume") is not None:
+        metadata["injection_volume"] = {
+            "value": injection["injection_volume"], "unit": "uL"}
+    for key, source in (("acq_method", "instrument_method"),
+                        ("processing_method", "processing_method"),
+                        ("injection_type", "type"), ("status", "status"),
+                        ("vial", "position"), ("url", "url")):
+        if injection.get(source):
+            metadata[key] = injection[source]
+    for key, source in (("sequence", "name"), ("instrument", "instrument"),
+                        ("controller", "controller")):
+        if sequence.get(source):
+            metadata[key] = sequence[source]
+    ends = [c["end_time"] for c in injection.get("channels", [])
+            if c.get("end_time") is not None]
+    if ends:
+        metadata["run_time"] = {"value": max(ends), "unit": "min"}
+    if injection.get("audit_trail"):
+        metadata["audit_trail"] = injection["audit_trail"]
+    return metadata
+
+
+def _channel_datafile(name, channel, times, values):
+    """A channel as a DataFile: a detector's signal when its name says which
+    detector (``CAD_1``, ``UV_VIS_1``), else an analog trace."""
+    from rainbow import aia
+    from rainbow.datafile import DataFile
+    detector = aia._detector(name, None)
+    metadata = {"signal": name}
+    for key in ("unit", "quantity", "device"):
+        if channel.get(key):
+            metadata[key] = channel[key]
+    if len(times) > 2:
+        steps = np.diff(times)
+        if steps.min() > 0 and steps.max() - steps.min() < 1e-6 * steps.min():
+            metadata["sampling_rate"] = round(
+                1 / (float(np.median(steps)) * 60), 9)
+    ylabels = np.array([""])
+    wavelength = aia._wavelength(name, None) if detector == "UV" else None
+    if wavelength is not None:
+        metadata["wavelength"] = wavelength
+        ylabels = np.array([wavelength])
+    return DataFile(name, detector, np.asarray(times, dtype=np.float64),
+                    ylabels, np.asarray(values, dtype=np.float64).reshape(
+                        -1, 1), metadata)
+
+
+def _is_telemetry(name):
+    from rainbow import aia
+    return aia._detector(name, None) is None
+
+
+def read_injections(path, display_precision=0, requested_files=None,
+                    bin_width=1.0, telemetry=False, labels_only=False):
+    """
+    Reads the injections of a Chromeleon backup as runs.
+
+    Each injection with raw data is a DataDirectory: one DataFile per
+    detector channel (``CAD_1``, ``UV_VIS_1``; the detector read from the
+    name, as for an AIA export) and the mass spectra, which the backup keeps
+    as a Thermo .raw file, read as :func:`rainbow.thermo.finnigan.read`
+    reads one. The instrument's other channels (pump pressures,
+    temperatures, a CAD's background current) are analog DataFiles, read
+    when ``telemetry`` is set or when ``requested_files`` names them.
+
+    Args:
+        path (str): Path of the .cmbx file.
+        display_precision (int, optional): Decimals for the displayed m/z.
+        requested_files (list, optional): Lower-case DataFile names to read.
+        bin_width (float or 'recorded', optional): m/z bin width for the
+            mass spectra.
+        telemetry (bool, optional): Also read the instrument's traces.
+        labels_only (bool, optional): Read the m/z labels without the data.
+
+    Returns:
+        list: ``(name, datafiles, metadata)`` per injection with raw data,
+        in sequence order.
+
+    """
+    return _read_runs(path, display_precision, requested_files, bin_width,
+                      telemetry, labels_only)[1]
+
+
+def _read_runs(path, display_precision=0, requested_files=None,
+               bin_width=1.0, telemetry=False, labels_only=False):
+    """The backup as :func:`read` returns it, and its injections as
+    :func:`read_injections` does."""
+    from rainbow.thermo import finnigan
+    runs = []
+    with _open(path) as archive:
+        backup, raw = _read_backup(path, archive)
+        for sequence, injection, items in raw:
+            if not items:
+                continue
+            datafiles = []
+            metadata = _run_metadata(backup, sequence, injection)
+            for item in items:
+                name = item["name"]
+                if item["kind"] == "ms":
+                    data = archive.read(item["member"])
+                    label = f"{os.path.basename(path)}:{injection['name']}/" \
+                            f"{name}"
+                    ms_files, ms_metadata = finnigan.read_bytes(
+                        data, label, display_precision, requested_files,
+                        bin_width, labels_only)
+                    datafiles.extend(ms_files)
+                    metadata["ms_instrument"] = {
+                        key: ms_metadata[key] for key in (
+                            "instrument", "instrument_model",
+                            "instrument_serial", "instrument_software",
+                            "mz_range") if key in ms_metadata}
+                    continue
+                wanted = name.lower() in requested_files \
+                    if requested_files else (telemetry
+                                             or not _is_telemetry(name))
+                if not wanted:
+                    continue
+                try:
+                    times, values = signal(archive.read(item["member"]))
+                except (ValueError, lzma.LZMAError) as error:
+                    warnings.warn(
+                        f"{name} in {os.path.basename(path)} "
+                        f"({injection['name']}) cannot be decoded ({error}); "
+                        f"it is skipped.")
+                    continue
+                datafiles.append(_channel_datafile(name, item["channel"],
+                                                   times, values))
+            runs.append((injection["name"], datafiles, metadata))
+    return backup, runs

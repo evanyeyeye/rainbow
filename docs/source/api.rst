@@ -78,6 +78,7 @@ Those interested in directly parsing specific files should also view the followi
    dataapex.read_metadata
    dataapex.clarity
    thermo.read
+   thermo.read_sequence
    thermo.read_metadata
    thermo.finnigan
    thermo.chromeleon

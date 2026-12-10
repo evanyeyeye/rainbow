@@ -22,7 +22,8 @@
 | | `FUNC` | UV and MS | |
 | **DataApex Clarity `.prm`** (one file per run) | | DAD/VWD signals, DAD spectrum, A/D inputs (e.g. Colibrick) as analog data; sample, sequence and Agilent ICF instrument method | |
 | **Thermo `.raw`** (one file; Chromeleon 7 / Xcalibur MS export) | | MS centroid scans, one DataFile per scan event; instrument, polarity, ionization | |
-| **Chromeleon `.cmbx`** (backup) | | metadata only: sequence, injections, instrument methods, audit trails (`rb.read_metadata`) | |
+| **Chromeleon `.cmbx`** (backup; one injection with `rb.read`, several with `rb.read_sequence`) | | every channel (CAD, UV, ... from the channel name) and the MS data; sequence, injections, instrument methods, audit trails | |
+| | | pump pressures, temperatures as analog data | `telemetry=True` |
 | **AIA `.cdf`** (ANDI netCDF export from Chromeleon, Clarity, Empower, ...) | | one detector signal (UV, CAD, ELSD, FLD, RID or analog, from the channel name); peak table | `peaks=True` |
 
 There is [documentation](http://rainbow-api.readthedocs.io/) for *rainbow* that also details the structure of each [binary file format](https://rainbow-api.readthedocs.io/en/latest/formats.html).

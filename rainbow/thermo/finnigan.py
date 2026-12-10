@@ -443,6 +443,24 @@ def read(path, display_precision=0, requested_files=None, bin_width=1.0,
     """
     with open(path, "rb") as f:
         data = f.read()
+    return read_bytes(data, path, display_precision, requested_files,
+                      bin_width, labels_only)
+
+
+def read_bytes(data, path, display_precision=0, requested_files=None,
+               bin_width=1.0, labels_only=False):
+    """
+    Reads a Thermo .raw file held in memory, as :func:`read` reads one on
+    disk: a Chromeleon backup keeps an injection's mass spectra as one.
+
+    Args:
+        data (bytes): The file's contents.
+        path (str): What to call the file in messages.
+
+    Returns:
+        ``(datafiles, metadata)``.
+
+    """
     if not data.startswith(MAGIC):
         raise Exception(f"{path} is not a Thermo .raw file.")
     raw = _Bytes(data)
