@@ -942,3 +942,29 @@ def test_acq_macaml_is_parsed_once_per_read(monkeypatch):
     monkeypatch.setattr(acaml, "read", lambda src: calls.append(src) or real(src))
     rb.read("tests/inputs/red.D")
     assert len(calls) == 1
+
+
+def test_a_d_holding_an_amx_too_keeps_its_own_method(tmp_path):
+    # OpenLab writes its .amx into a .sirslt, whose .D-shaped view never holds
+    # an acq.macaml; ChemStation writes acq.macaml into a .D and no .amx. A .D
+    # holds both only if a method was copied into it, and then the .D's own
+    # record of what ran is kept: an .amx beside it may be another method, or
+    # this one edited since. Here an LC/MS method sits beside an LC run.
+    import shutil
+    import rainbow as rb
+    from rainbow.agilent import amx
+
+    alone = rb.read_metadata("tests/inputs/red.D")["metadata"]
+    run = str(tmp_path / "red.D")
+    shutil.copytree("tests/inputs/red.D", run)
+    source = "tests/inputs/jade.sirslt/example_MS_with_SIM.amx"
+    shutil.copy(source, run)
+    stray = amx.read(source)
+    both = rb.read_metadata(run)["metadata"]
+
+    # Everything the acq.macaml states is unchanged, the modules among it:
+    # the run's own five, not the .amx's mass spectrometer.
+    assert {key: both[key] for key in alone} == alone
+    assert [module["name"] for module in both["module_settings"]] == [
+        "Quat. Pump", "Valve", "DAD", "Column Comp.", "HiP Sampler"]
+    assert stray["module_settings"][0]["driver"] == "LCSQ"

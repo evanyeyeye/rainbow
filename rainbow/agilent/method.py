@@ -476,6 +476,12 @@ def state_run(path, datafiles, metadata):
     signal (:func:`tag_ms_signals`). A sidecar the run
     does not hold states nothing.
 
+    Where both state a key, the acq.macaml's stands: it is the run's own
+    record of the method it ran, while an .amx in a .D (OpenLab writes its
+    .amx into a .sirslt, whose .D-shaped view holds no acq.macaml, so one
+    is only there if copied in) may be another method, or this one edited
+    since.
+
     Args:
         path (str): The run's folder, laid out as a .D: a .D itself, or the
             .D-shaped view of a .sirslt (:func:`rainbow.agilent.sirslt.read`).
