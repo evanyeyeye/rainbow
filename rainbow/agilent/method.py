@@ -150,7 +150,10 @@ def parse_injection_metadata(path, acq=_UNREAD):
             read; read here otherwise.
 
     Returns:
-        dict: Any of ``operator``, ``modules``, ``injection_volume``,
+        dict: Any of ``operator``, ``modules``, ``module_settings`` (per
+        module, what its settings are, as :func:`rainbow.agilent.amx.read`
+        states them for an .amx: a pump's ``solvents`` and ``timetable``
+        among them), ``injection_volume``,
         ``column_temperature``, ``flow_rate``, ``run_time``, ``dilution``,
         ``multiplier``, ``sample_amount``, ``acq_method``, and
         ``monitored_compounds`` that the sidecars supply. Quantities are
@@ -190,6 +193,10 @@ def _from_acq_method(doc):
         "run_time": _quantity(_param(sections, "Stoptime", unit="min")),
     }
     out.update({key: value for key, value in fields.items() if value})
+
+    settings = _module_settings(sections)
+    if any("settings" in module for module in settings):
+        out["module_settings"] = settings
     return out
 
 
@@ -260,23 +267,50 @@ def _from_masshunter_method(path):
     return {"monitored_compounds": compounds} if compounds else {}
 
 
-def _modules(sections):
-    """The instrument modules, read from the method's section headers."""
+def _module_sections(sections):
+    """(section, name, model) of each instrument module, from the method's
+    section headers, in the method's order."""
     acquisition = _section(sections, "Acquisition Method")
     container = acquisition["sections"] if acquisition else sections
-    modules = []
     for section in container:
         name = (section.get("name") or "").strip()
         match = _MODULE_RE.match(name)
         if match:
-            modules.append(
-                {"name": match.group(1).strip(),
-                 "model": match.group(2).strip()})
+            yield section, match.group(1).strip(), match.group(2).strip()
             continue
         model = (section.get("id") or "").strip()
         if name and model and model != name and _MODEL_ID_RE.match(model):
-            modules.append({"name": name, "model": model})
-    return modules
+            yield section, name, model
+
+
+def _modules(sections):
+    """The instrument modules, read from the method's section headers."""
+    return [{"name": name, "model": model}
+            for _, name, model in _module_sections(sections)]
+
+
+def _module_settings(sections):
+    """
+    Per module, its ``name``, ``model`` and, where its name tells its
+    driver (:func:`rainbow.agilent.amx.driver_named`: a pump, DAD, VWD,
+    column compartment or sampler), its ``driver`` and the ``settings`` that
+    driver's table reads (:data:`rainbow.agilent.amx.MODULES`): the same
+    ``module_settings`` an .amx gives, so a pump's ``solvents`` and
+    ``timetable`` read alike from either. A .D keeps no driver parts; its
+    module sections carry the parameter IDs an .amx report gives.
+    """
+    out = []
+    for section, name, model in _module_sections(sections):
+        module = {"name": name, "model": model}
+        driver = amx.driver_named(name)
+        if driver:
+            module["driver"] = driver
+            table = amx.MODULES.get(driver)
+            settings = amx.read_settings(section, table) if table else None
+            if settings:
+                module["settings"] = settings
+        out.append(module)
+    return out
 
 
 def _column_temperature(sections):
@@ -441,6 +475,12 @@ def state_run(path, datafiles, metadata):
     (:func:`tag_acquisition_modes`) and with what the method states of its
     signal (:func:`tag_ms_signals`). A sidecar the run
     does not hold states nothing.
+
+    Where both state a key, the acq.macaml's stands: it is the run's own
+    record of the method it ran, while an .amx in a .D (OpenLab writes its
+    .amx into a .sirslt, whose .D-shaped view holds no acq.macaml, so one
+    is only there if copied in) may be another method, or this one edited
+    since.
 
     Args:
         path (str): The run's folder, laid out as a .D: a .D itself, or the

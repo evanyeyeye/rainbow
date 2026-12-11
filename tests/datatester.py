@@ -24,7 +24,7 @@ def assert_data_directory(color, ext, hrms=False, telemetry=False):
     """
     tests_path = Path("tests")
     json_path = tests_path / "outputs" / color / "info.json"
-    with open(str(json_path)) as json_f:
+    with open(str(json_path), encoding="utf-8") as json_f:
         json_data = json.load(json_f)
 
     data_names = []
@@ -85,7 +85,7 @@ def assert_data_directory(color, ext, hrms=False, telemetry=False):
         assert datafile.ylabels.size == shape[1]
         assert datafile.data.shape == shape
         csv_path = outputs_path / (Path(name).stem + ".csv")
-        with open(csv_path) as csv_f:
+        with open(csv_path, encoding="utf-8") as csv_f:
             csv_lines = csv_f.read().splitlines()
             data_lines = datafile.to_csvstr().splitlines()
         csv_list = [tuple(map(float, line.split(','))) for line in csv_lines[1:]]
