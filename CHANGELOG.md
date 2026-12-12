@@ -3,7 +3,7 @@
 All notable changes to `rainbow-api` are documented here. This project adheres
 to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.10.0] - 2026-12-12
 
 ### Added
 - **A ChemStation .D's pump gradient and solvents.** A .D's metadata now has
