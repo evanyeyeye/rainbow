@@ -6,6 +6,7 @@ Methods for parsing Agilent Chemstation files.
 import os
 import re
 import struct
+import warnings
 from collections import Counter
 import numpy as np
 # lxml is a dependency, and reading is measurably faster with it, but nothing
@@ -847,6 +848,7 @@ def parse_ms(path, display_precision=0, bin_width=1.0, labels_only=False):
     data_offsets = {
         'type': 0x4,
         'data_start': 0x10A,
+        'footer_start': 0x104,
         'lc_num_times': 0x116,
         'gc_num_times': 0x142
     }
@@ -855,10 +857,15 @@ def parse_ms(path, display_precision=0, bin_width=1.0, labels_only=False):
     short_unpack = struct.Struct('>H').unpack
     int_unpack = struct.Struct('>I').unpack
 
+    # Get file size in bytes.
+    f.seek(0, 2)
+    file_size = f.tell()
+    f.seek(0)
+
     # Validate file header.
     # If invalid, the file may be a partial.
-    head = int_unpack(f.read(4))[0]
-    if head != _MS_MAGIC:
+    head_bytes = f.read(4)
+    if len(head_bytes) < 4 or int_unpack(head_bytes)[0] != _MS_MAGIC:
         f.close()
         return parse_ms_partial(path, display_precision, bin_width, labels_only)
 
@@ -872,9 +879,20 @@ def parse_ms(path, display_precision=0, bin_width=1.0, labels_only=False):
         f.seek(data_offsets['gc_num_times'])
         num_times = struct.unpack('<H', f.read(2))[0]
 
+    # Get actual footer start.
+    f.seek(data_offsets['footer_start'])
+    footer_word = int_unpack(f.read(4))[0]
+    footer_start = footer_word * 2 - 2 if footer_word else 0
+
     # Go to the data start offset.
     f.seek(data_offsets['data_start'])
     f.seek(short_unpack(f.read(2))[0] * 2 - 2)
+
+    # Define stop offset to avoid reading the footer.
+    if f.tell() < footer_start <= file_size:
+        stop_offset = footer_start
+    else:
+        stop_offset = file_size
 
     # Extract retention times and data pair counts for each time. 
     # Store the bytes holding mz-intensity pairs.
@@ -882,7 +900,15 @@ def parse_ms(path, display_precision=0, bin_width=1.0, labels_only=False):
     pair_counts = np.zeros(num_times, dtype=np.uint16)
     scan_types = np.zeros(num_times, dtype=np.uint8)
     pair_bytearr = bytearray()
+    actual_scans = 0
     for i in range(num_times):
+        if f.tell() >= stop_offset:
+            warnings.warn(
+                f"{path}: header claimed {num_times} scans, but only {actual_scans} were read.",
+                UserWarning,
+            )
+            break
+
         f.read(2)
         times[i] = int_unpack(f.read(4))[0]
         scan_types[i] = f.read(6)[3]
@@ -897,6 +923,12 @@ def parse_ms(path, display_precision=0, bin_width=1.0, labels_only=False):
         pair_bytes = f.read(pair_count * 4)
         pair_bytearr.extend(pair_bytes)
         f.read(10)
+        actual_scans += 1
+
+    if actual_scans < num_times:
+        times = times[:actual_scans]
+        pair_counts = pair_counts[:actual_scans]
+        scan_types = scan_types[:actual_scans]
 
     # Minor processing on the extracted data.
     raw_bytes = bytes(pair_bytearr)
@@ -952,6 +984,19 @@ def ms_scan_times(path):
         head = f.read(4)
         if len(head) < 4:
             return None
+
+        # Get file size in bytes. A file shorter than the header, whose
+        # scans start at 0x2F2 at the earliest, holds no scans to time.
+        f.seek(0, 2)
+        file_size = f.tell()
+        if file_size < 0x2F2:
+            return None
+
+        # Get actual footer start.
+        f.seek(0x104)
+        footer_word = int_unpack(f.read(4))[0]
+        footer_start = footer_word * 2 - 2 if footer_word else 0
+
         if int_unpack(head)[0] == _MS_MAGIC:
             if read_string(f, 0x4, 1) == "MSD Spectral File":
                 f.seek(0x116)
@@ -967,7 +1012,19 @@ def ms_scan_times(path):
                 return None
             f.seek(0x2F2)
             num_times = None
+
+        if f.tell() < footer_start <= file_size:
+            stop_offset = footer_start
+        else:
+            stop_offset = file_size
+
         while num_times is None or len(times) < num_times:
+            if f.tell() >= stop_offset and num_times is not None:
+                warnings.warn(
+                    f"{path}: header claimed {num_times} scans, but only {len(times)} were read.",
+                    UserWarning,
+                )
+                break
             record = f.read(18)
             if len(record) < 18:
                 break

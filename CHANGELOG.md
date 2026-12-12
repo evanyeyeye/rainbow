@@ -33,6 +33,15 @@ to [Semantic Versioning](https://semver.org/).
   part records is now matched by its name (`amx.driver_named`: "Grad. Pump",
   "Sampler", "Column Oven", "VWD"), among the method's own driver parts.
   Checked on OpenLab runs from two 1220 Infinity II LCs.
+- **An Agilent ChemStation `.ms` file whose header overstates its scan count
+  no longer returns made-up scans.** The scan count at `0x116` (LC-MS) or
+  `0x142` (GC-MS) was trusted, so a count higher than the scans written had
+  `parse_ms` and `ms_scan_times` read the file's trailing footer as extra
+  scans, with no warning. Both now stop where the footer starts, at the
+  offset stored at `0x104` (`value * 2 - 2`; the end of the file when that is
+  zero or out of range), and warn with the claimed and actual scan counts.
+  Checked on the bundled files and on ten LC-MS files from another instrument.
+  [#76](https://github.com/evanyeyeye/rainbow/issues/76)
 
 ## [1.9.0] - 2026-12-09
 

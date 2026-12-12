@@ -13,7 +13,7 @@ A .D written by MassHunter GC/MS Acquisition holds the same scans twice: in AcqD
 
 The .ms files for LC-MS and GC-MS data differ in file header length, available metadata, and storage of the number of retention times. On the other hand, they have the same data body structure.
 
-There is also a footer in .ms files of both types, but they are not described here because they are not understood. They do not appear to contain critical information.
+There is also a trailing scan index footer in .ms files of both types whose starting offset is stored in the file header (see below).
 
 File header
 -----------
@@ -111,6 +111,10 @@ In both file types, there are several groups of unreadable bytes at fixed offset
      - Purpose 
      - Data Type 
      - Endianness
+   * - 0x104
+     - Footer start offset (in shorts)
+     - Int
+     - Big
    * - 0x10A
      - File header length (in shorts)
      - Short
@@ -207,3 +211,20 @@ A data segment for a single retention time can be visualized by the following di
    +--------------------------------------------------------------+
    |                        footer (TIC)                          |
    +--------------------------------------------------------------+
+
+File footer
+-----------
+
+When present, the footer starts at the byte offset given by header offset ``0x104`` (``value * 2 - 2``); the scans end exactly there. It begins with a 12-byte summary for each scan, where all values are unsigned and big-endian (more bytes follow the summaries, which are not understood):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Data Type
+     - Purpose
+   * - 1 int
+     - Scan start offset (in shorts)
+   * - 1 int
+     - X-axis time (in milliseconds)
+   * - 1 int
+     - TIC
