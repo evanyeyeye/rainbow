@@ -479,3 +479,83 @@ def test_an_interleaved_scan_and_sim_recording_is_tagged_mixed():
     column = list(sim.ylabels).index(131.0)
     assert np.allclose(got["MSPeak.bin SIM m/z 131"]["values"],
                        sim.data[:, column], rtol=1e-3, atol=1)
+
+
+def test_an_overstated_ms_scan_count_stops_at_the_footer_and_warns(tmp_path):
+    # A Chemstation .ms file's header can claim more scans than fit before the
+    # footer. Both parse_ms and ms_scan_times stop at the footer and warn,
+    # keeping the real scans intact rather than reading footer bytes.
+    from rainbow.agilent import chemstation
+
+    src = os.path.join("tests", "inputs", "orange.D", "MSD1.MS")
+    original = chemstation.parse_ms(src)
+    original_times = chemstation.ms_scan_times(src)
+
+    raw = bytearray(open(src, "rb").read())
+    claimed = struct.unpack_from(">I", raw, 0x116)[0]
+    struct.pack_into(">I", raw, 0x116, claimed + 3)
+    overcount = tmp_path / "overcount.MS"
+    overcount.write_bytes(raw)
+
+    with pytest.warns(UserWarning, match=rf"{claimed + 3}.*{claimed}"):
+        parsed = chemstation.parse_ms(str(overcount))
+
+    assert parsed.data.shape == original.data.shape
+    np.testing.assert_array_equal(parsed.data, original.data)
+    np.testing.assert_array_equal(parsed.xlabels, original.xlabels)
+    np.testing.assert_array_equal(parsed.ylabels, original.ylabels)
+
+    assert {k: v for k, v in parsed.metadata.items() if k != "scans"} == {
+            k: v for k, v in original.metadata.items() if k != "scans"
+        }
+    for key in original.metadata["scans"]:
+        np.testing.assert_array_equal(
+            parsed.metadata["scans"][key], original.metadata["scans"][key]
+        )
+
+    with pytest.warns(UserWarning, match=rf"{claimed + 3}.*{claimed}"):
+        times = chemstation.ms_scan_times(str(overcount))
+
+    np.testing.assert_array_equal(times, original_times)
+
+
+@pytest.mark.parametrize("footer_word", [0, 1, 0xFFFFFFFF])
+def test_an_invalid_ms_footer_pointer_falls_back_to_file_end(tmp_path, footer_word):
+    # A zeroed footer pointer (0x104), one pointing into the header, or one
+    # pointing past EOF falls back to walking until the file ends.
+    import warnings
+    from rainbow.agilent import chemstation
+
+    src = os.path.join("tests", "inputs", "orange.D", "MSD1.MS")
+    original = chemstation.parse_ms(src)
+    original_times = chemstation.ms_scan_times(src)
+
+    raw = bytearray(open(src, "rb").read())
+    struct.pack_into(">I", raw, 0x104, footer_word)
+    modified = tmp_path / f"footer_{footer_word}.MS"
+    modified.write_bytes(raw)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        parsed = chemstation.parse_ms(str(modified))
+        times = chemstation.ms_scan_times(str(modified))
+
+    assert not caught
+    np.testing.assert_array_equal(parsed.data, original.data)
+    np.testing.assert_array_equal(parsed.xlabels, original.xlabels)
+    np.testing.assert_array_equal(times, original_times)
+
+
+def test_an_empty_or_truncated_ms_file_returns_none(tmp_path):
+    from rainbow.agilent import chemstation
+
+    empty = tmp_path / "empty.MS"
+    empty.write_bytes(b"")
+    tiny = tmp_path / "tiny.MS"
+    tiny.write_bytes(b"\x01\x02")
+    not_partial = tmp_path / "not_partial.MS"
+    not_partial.write_bytes(b"\x00" * 0x10A + b"\x00\x01")
+
+    assert chemstation.ms_scan_times(str(empty)) is None
+    assert chemstation.ms_scan_times(str(tiny)) is None
+    assert chemstation.ms_scan_times(str(not_partial)) is None
