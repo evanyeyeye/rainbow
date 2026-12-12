@@ -985,10 +985,12 @@ def ms_scan_times(path):
         if len(head) < 4:
             return None
 
-        # Get file size in bytes.
+        # Get file size in bytes. A file shorter than the header, whose
+        # scans start at 0x2F2 at the earliest, holds no scans to time.
         f.seek(0, 2)
         file_size = f.tell()
-        f.seek(0) 
+        if file_size < 0x2F2:
+            return None
 
         # Get actual footer start.
         f.seek(0x104)
@@ -1019,7 +1021,7 @@ def ms_scan_times(path):
         while num_times is None or len(times) < num_times:
             if f.tell() >= stop_offset and num_times is not None:
                 warnings.warn(
-                    f"{path}: header claimed {num_times} scans, but only {len(times)} were read.",                    
+                    f"{path}: header claimed {num_times} scans, but only {len(times)} were read.",
                     UserWarning,
                 )
                 break

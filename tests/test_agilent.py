@@ -559,3 +559,7 @@ def test_an_empty_or_truncated_ms_file_returns_none(tmp_path):
     assert chemstation.ms_scan_times(str(empty)) is None
     assert chemstation.ms_scan_times(str(tiny)) is None
     assert chemstation.ms_scan_times(str(not_partial)) is None
+    # The magic number, but too short for the header and its pointers.
+    short = tmp_path / "short.MS"
+    short.write_bytes(b"\x01\x32\x00\x00" + b"\x00" * 0x80)
+    assert chemstation.ms_scan_times(str(short)) is None

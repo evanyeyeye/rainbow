@@ -215,7 +215,7 @@ A data segment for a single retention time can be visualized by the following di
 File footer
 -----------
 
-When present, the footer starts at the byte offset given by header offset ``0x104`` (``value * 2 - 2``). It stores a 12-byte summary for each scan, where all values are unsigned and big-endian:
+When present, the footer starts at the byte offset given by header offset ``0x104`` (``value * 2 - 2``); the scans end exactly there. It begins with a 12-byte summary for each scan, where all values are unsigned and big-endian (more bytes follow the summaries, which are not understood):
 
 .. list-table::
    :header-rows: 1
