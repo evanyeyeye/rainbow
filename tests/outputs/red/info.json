@@ -27,6 +27,258 @@
                 "model": "G4226A"
             }
         ],
+        "module_settings": [
+            {
+                "name": "Quat. Pump",
+                "model": "G4204A",
+                "driver": "AgilentPumpDriver",
+                "settings": {
+                    "low_pressure_limit": {
+                        "value": 0.0,
+                        "unit": "bar"
+                    },
+                    "high_pressure_limit": {
+                        "value": 1200.0,
+                        "unit": "bar"
+                    },
+                    "flow_rate": {
+                        "value": 0.5,
+                        "unit": "mL/min"
+                    },
+                    "max_flow_ramp_up": {
+                        "value": 100.0,
+                        "unit": "mL/min²"
+                    },
+                    "max_flow_ramp_down": {
+                        "value": 100.0,
+                        "unit": "mL/min²"
+                    },
+                    "stop_time_mode": "Time set",
+                    "stop_time": {
+                        "value": 14.0,
+                        "unit": "min"
+                    },
+                    "post_time_mode": "Off",
+                    "solvents": [
+                        {
+                            "channel": "A",
+                            "solvent": "100.0 % Water V.03",
+                            "used": true,
+                            "percent": {
+                                "value": 95.0,
+                                "unit": "%"
+                            }
+                        },
+                        {
+                            "channel": "B",
+                            "used": false
+                        },
+                        {
+                            "channel": "C",
+                            "solvent": "100.0 % Acetonitrile V.03",
+                            "used": true,
+                            "percent": {
+                                "value": 0.0,
+                                "unit": "%"
+                            }
+                        },
+                        {
+                            "channel": "D",
+                            "solvent": "100.0 % Water V.03",
+                            "used": true,
+                            "percent": {
+                                "value": 5.0,
+                                "unit": "%"
+                            }
+                        }
+                    ],
+                    "timetable": [
+                        {
+                            "time": {
+                                "value": 10.0,
+                                "unit": "min"
+                            },
+                            "percent_a": {
+                                "value": 5.0,
+                                "unit": "%"
+                            },
+                            "percent_b": {
+                                "value": 0.0,
+                                "unit": "%"
+                            },
+                            "percent_c": {
+                                "value": 0.0,
+                                "unit": "%"
+                            },
+                            "percent_d": {
+                                "value": 95.0,
+                                "unit": "%"
+                            },
+                            "flow_rate": {
+                                "value": 0.5,
+                                "unit": "mL/min"
+                            }
+                        },
+                        {
+                            "time": {
+                                "value": 10.1,
+                                "unit": "min"
+                            },
+                            "percent_a": {
+                                "value": 95.0,
+                                "unit": "%"
+                            },
+                            "percent_b": {
+                                "value": 0.0,
+                                "unit": "%"
+                            },
+                            "percent_c": {
+                                "value": 0.0,
+                                "unit": "%"
+                            },
+                            "percent_d": {
+                                "value": 5.0,
+                                "unit": "%"
+                            },
+                            "flow_rate": {
+                                "value": 0.5,
+                                "unit": "mL/min"
+                            }
+                        },
+                        {
+                            "time": {
+                                "value": 13.0,
+                                "unit": "min"
+                            },
+                            "percent_a": {
+                                "value": 95.0,
+                                "unit": "%"
+                            },
+                            "percent_b": {
+                                "value": 0.0,
+                                "unit": "%"
+                            },
+                            "percent_c": {
+                                "value": 0.0,
+                                "unit": "%"
+                            },
+                            "percent_d": {
+                                "value": 5.0,
+                                "unit": "%"
+                            },
+                            "flow_rate": {
+                                "value": 0.5,
+                                "unit": "mL/min"
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "Valve",
+                "model": "G1160A"
+            },
+            {
+                "name": "DAD",
+                "model": "G4212A",
+                "driver": "Agilent1200erDadDriver",
+                "settings": {
+                    "peak_width": "> 0.1 min (2 s response time) (2.5 Hz)",
+                    "slit_width": "4 nm",
+                    "spectrum_store": "All",
+                    "spectrum_from": {
+                        "value": 190.0,
+                        "unit": "nm"
+                    },
+                    "spectrum_to": {
+                        "value": 400.0,
+                        "unit": "nm"
+                    },
+                    "spectrum_step": {
+                        "value": 2.0,
+                        "unit": "nm"
+                    },
+                    "stop_time_mode": "As pump/injector",
+                    "post_time_mode": "Off",
+                    "signals": [
+                        {
+                            "acquire": false,
+                            "signal": "Signal A"
+                        },
+                        {
+                            "acquire": true,
+                            "signal": "Signal B",
+                            "wavelength": {
+                                "value": 280.0,
+                                "unit": "nm"
+                            },
+                            "bandwidth": {
+                                "value": 4.0,
+                                "unit": "nm"
+                            },
+                            "use_reference": false
+                        },
+                        {
+                            "acquire": true,
+                            "signal": "Signal C",
+                            "wavelength": {
+                                "value": 220.0,
+                                "unit": "nm"
+                            },
+                            "bandwidth": {
+                                "value": 4.0,
+                                "unit": "nm"
+                            },
+                            "use_reference": false
+                        },
+                        {
+                            "acquire": false,
+                            "signal": "Signal D"
+                        },
+                        {
+                            "acquire": false,
+                            "signal": "Signal E"
+                        },
+                        {
+                            "acquire": false,
+                            "signal": "Signal F"
+                        },
+                        {
+                            "acquire": false,
+                            "signal": "Signal G"
+                        },
+                        {
+                            "acquire": false,
+                            "signal": "Signal H"
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "Column Comp.",
+                "model": "G1316C",
+                "driver": "AgilentColumnCompDriver",
+                "settings": {
+                    "stop_time_mode": "As pump/injector",
+                    "post_time_mode": "Off",
+                    "left_temperature_mode": "Not Controlled",
+                    "right_temperature_mode": "Not Controlled"
+                }
+            },
+            {
+                "name": "HiP Sampler",
+                "model": "G4226A",
+                "driver": "AgilentSamplerDriver",
+                "settings": {
+                    "injection_volume": {
+                        "value": 1.0,
+                        "unit": "µL"
+                    },
+                    "stop_time_mode": "As pump/No limit",
+                    "post_time_mode": "Off"
+                }
+            }
+        ],
         "injection_volume": {
             "value": 1.0,
             "unit": "µL"

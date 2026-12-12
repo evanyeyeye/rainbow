@@ -28,7 +28,10 @@ and its analog attenuation ``10`` as ``1000 mAU``; and no driver part states a
 unit. So the driver parts are read for which modules the method drives (the
 driver's name and the module type it records: its root's ``ModuleType``, or
 for a single quad's ``<MSAcqMethod>`` its ``<msModel>``), and the report for
-what each is set to.
+what each is set to. An integrated LC's report gives every module the
+system's type (a 1220 Infinity II: G4290B) where its driver parts record each
+component's own (the pump G4281B, the sampler G4282B); a module no driver part
+records the type of is matched to a driver by its name (:func:`driver_named`).
 
 What a module's report section states is read by its driver's table in
 :data:`MODULES`: the ACAML parameter IDs read, each to the field it is
@@ -66,6 +69,8 @@ _TIMES = {
 #              under that name, one dict per row, in the report's order
 #   run        run-level key -> field: what the module states that rainbow
 #              states for a whole run (as a .D's acq.macaml gives it)
+#   finish     (optional) a function given the settings once read, to tidy
+#              them in place
 #   segments   (optional) a module whose settings come in segments, each its
 #              own sub-section: 'name' the list they are stated under,
 #              'section' the sub-sections' IDs (numbered), 'header' the
@@ -84,11 +89,25 @@ MODULES = {
             'FlowRampDown': 'max_flow_ramp_down',
         }),
         'tables': {
+            # A binary pump has two bottles per channel (Channel1 and
+            # Channel2, behind its solvent selection valve), each with its
+            # own solvent type and name; a row states the bottle the method
+            # selects (_selected_bottles). The solvent type is spelled
+            # ExtendedSolventType_Parameter by OpenLab and newer ChemStation
+            # pumps, SolventType_SolventName by older ChemStation ones.
             'solvents': {
                 'SolventComposition_Channel': 'channel',
                 'SolventComposition_Channel1ExtendedSolventType_Parameter':
-                    'solvent',
-                'SolventComposition_Channel1UserName': 'name',
+                    'solvent_1',
+                'SolventComposition_Channel1SolventType_SolventName':
+                    'solvent_1',
+                'SolventComposition_Channel1UserName': 'name_1',
+                'SolventComposition_Channel2ExtendedSolventType_Parameter':
+                    'solvent_2',
+                'SolventComposition_Channel2SolventType_SolventName':
+                    'solvent_2',
+                'SolventComposition_Channel2UserName': 'name_2',
+                'SolventComposition_SelectedSolventChannel': 'bottle',
                 'SolventComposition_Used': 'used',
                 'SolventComposition_Percentage': 'percent',
             },
@@ -103,6 +122,7 @@ MODULES = {
             },
         },
         'run': {'flow_rate': 'flow_rate', 'run_time': 'stop_time'},
+        'finish': lambda settings: _selected_bottles(settings),
     },
     'Agilent1200erDadDriver': {
         'settings': dict(_TIMES, **{
@@ -429,31 +449,66 @@ def _modules(sections, drivers):
         model = own.get('ModuleType')
         if not model:
             continue
-        module = {'name': own.get('ModuleDisplayName') or None,
+        name = own.get('ModuleDisplayName') or None
+        module = {'name': name,
                   'model': model,
-                  'driver': _driver_of(drivers, model, own.get('Order'))}
+                  'driver': _driver_of(drivers, model, own.get('Order'), name)}
         module = {key: value for key, value in module.items() if value}
         table = MODULES.get(module.get('driver'))
         if table:
-            settings = _settings(section, table)
+            settings = read_settings(section, table)
             if settings:
                 module['settings'] = settings
         modules.append(module)
     return modules
 
 
-def _driver_of(drivers, model, order):
+def _driver_of(drivers, model, order, name=None):
     """The driver of a module: by its type and order, else by its type alone
-    where one driver part records that type."""
+    where one driver part records that type. Where no driver part records
+    its type (an integrated LC's modules, all stated as the system's type),
+    by its name, where the method has a part of that driver."""
     if (model, order) in drivers:
         return drivers[(model, order)]
     of_type = [driver for (kind, _), driver in drivers.items()
                if kind == model]
-    return of_type[0] if len(of_type) == 1 else None
+    if of_type:
+        return of_type[0] if len(of_type) == 1 else None
+    driver = driver_named(name)
+    return driver if driver in drivers.values() else None
 
 
-def _settings(section, table):
-    """What a module's section states, read by its driver's table."""
+# A module's driver as its name tells it, for where nothing else does: an
+# integrated LC's modules in an .amx, and every module of a .D (which keeps
+# no driver parts). Names as the report gives them: "Quat. Pump",
+# "Binary Pump", "Grad. Pump", "DAD", "VWD", "Column Comp.", "Column Oven",
+# "Sampler", "HiP Sampler".
+_DRIVERS_BY_NAME = (
+    (re.compile(r'\bpump\b', re.I), 'AgilentPumpDriver'),
+    (re.compile(r'^DAD\b', re.I), 'Agilent1200erDadDriver'),
+    (re.compile(r'^VWD\b', re.I), 'AgilentVwdDriver'),
+    (re.compile(r'\bcolumn\s*(comp|thermostat|oven)', re.I),
+     'AgilentColumnCompDriver'),
+    (re.compile(r'sampler\b', re.I), 'AgilentSamplerDriver'),
+)
+
+
+def driver_named(name):
+    """
+    The driver of an Agilent LC module, from its name as a method report
+    gives it ("Quat. Pump" is ``AgilentPumpDriver``), or None.
+    """
+    return next((driver for pattern, driver in _DRIVERS_BY_NAME
+                 if pattern.search(name or '')), None)
+
+
+def read_settings(section, table):
+    """
+    What a module's section of a method report states, read by its driver's
+    table in :data:`MODULES`: a dict of its settings, its tables' rows among
+    them. `section` is a parsed ACAML section (an .amx report's, or a .D's
+    ``acq.macaml``'s), `table` the driver's entry.
+    """
     settings = {}
     for parameter in _parameters(section):
         field = table['settings'].get(parameter.get('id'))
@@ -470,7 +525,43 @@ def _settings(section, table):
         found = _segments(section, segments)
         if found:
             settings[segments['name']] = found
+    if table.get('finish'):
+        table['finish'](settings)
     return settings
+
+
+# A solvent row's selected bottle as the report writes it: "Ch. 2".
+_BOTTLE_RE = re.compile(r'(?<!\d)([12])\s*$')
+_SOLVENT_FIELDS = ('channel', 'bottle', 'solvent', 'name', 'used', 'percent')
+
+
+def _selected_bottles(settings):
+    """
+    Each solvent row's ``solvent`` and ``name``: those of the bottle the
+    method selects. Where the pump has two bottles per channel, the row also
+    states which (``bottle``, 1 or 2); where it has two but the selection
+    cannot be read ("---"), it states neither the bottle nor a solvent or
+    name, rather than guess. The other bottle's are dropped: the pump does
+    not draw on it. A pump with one bottle per channel states bottle 1's.
+    """
+    rows = []
+    for row in settings.get('solvents', []):
+        selected = row.pop('bottle', None)
+        two = selected is not None or 'solvent_2' in row or 'name_2' in row
+        match = _BOTTLE_RE.search(selected) \
+            if isinstance(selected, str) else None
+        bottle = int(match.group(1)) if match else (None if two else 1)
+        out = dict(row)
+        for field in ('solvent', 'name'):
+            for n in (1, 2):
+                value = out.pop('%s_%d' % (field, n), None)
+                if n == bottle and value is not None:
+                    out[field] = value
+        if two and bottle is not None:
+            out['bottle'] = bottle
+        rows.append({key: out[key] for key in _SOLVENT_FIELDS if key in out})
+    if rows:
+        settings['solvents'] = rows
 
 
 def _rows(section, fields, label=None):

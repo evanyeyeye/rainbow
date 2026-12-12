@@ -5,7 +5,34 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **A ChemStation .D's pump gradient and solvents.** A .D's metadata now has
+  `module_settings`, read from its `acq.macaml` with the same driver tables
+  as an OpenLab `.amx`: the pump's `solvents` and `timetable` (time, %A to
+  %D, flow), and the DAD's, column compartment's and sampler's settings,
+  in the keys an `.amx` gives them. The older ChemStation spelling of the
+  solvent type (`SolventType_SolventName`) is read too. Checked on red.D and
+  on a ChemStation 1260 LC/MS run with a G1312B binary pump.
+
+### Changed
+- **A .D with its own acq.macaml no longer reads an .amx beside it.** OpenLab
+  writes an `.amx` only into a `.sirslt`, so one in a .D was copied in and may
+  be another method; none of its keys is stated, even one the acq.macaml
+  leaves out. A `.sirslt` (no acq.macaml) reads its `.amx` as before.
+
 ### Fixed
+- **A binary pump's selected bottle.** A binary pump has two bottles per
+  channel. A solvent row of an `.amx` (or now a .D) stated bottle 1's
+  solvent type and name whatever the method selected; it now states the
+  selected bottle's, and which it is (`bottle`: 1 or 2). Where the selection
+  cannot be read, the row states no bottle, solvent or name.
+- **An integrated LC's modules (1220 Infinity II).** Its `.amx` report states
+  every module as the system's type (G4290B) while its driver parts record
+  each component's (G4281B pump, G4282B sampler, ...), so no module was
+  matched to a driver and none had settings. A module whose type no driver
+  part records is now matched by its name (`amx.driver_named`: "Grad. Pump",
+  "Sampler", "Column Oven", "VWD"), among the method's own driver parts.
+  Checked on OpenLab runs from two 1220 Infinity II LCs.
 - **An Agilent ChemStation `.ms` file whose header overstates its scan count
   no longer returns made-up scans.** The scan count at `0x116` (LC-MS) or
   `0x142` (GC-MS) was trusted, so a count higher than the scans written had

@@ -74,8 +74,13 @@ and ``settings``:
      - Settings
    * - ``AgilentPumpDriver``
      - ``flow_rate``, pressure limits, flow ramps, stop and post time;
-       ``solvents`` (channel, solvent, used, percent) and ``timetable``
-       (time, percent A to D, flow, pressure limit), one dict per row
+       ``solvents`` (channel, bottle, solvent, name, used, percent) and
+       ``timetable`` (time, percent A to D, flow, pressure limit), one dict
+       per row. A binary pump has two bottles per channel; each row states
+       the solvent type and name of the bottle the method selects, and which
+       it is (``bottle``, 1 or 2). Where the selection cannot be read, a
+       row states neither the bottle nor a solvent or name. A pump with one
+       bottle per channel states no ``bottle``.
    * - ``Agilent1200erDadDriver``
      - ``signals`` (signal, acquire, wavelength, bandwidth, use_reference,
        reference_wavelength, reference_bandwidth),
@@ -103,8 +108,27 @@ else the report's text: ``slit_width`` is ``'4 nm'``, and a timetable's first
 row, the starting conditions, has ``time`` ``'Start. Cond.'``. A value the
 report leaves empty, or writes as ``---`` (a timetable row that does not
 change it), is not stated; a column compartment that is not controlled states
-no temperature. A module whose driver has no entry (the fraction collector)
-is listed with no settings.
+no temperature. A module whose driver has no entry (the fraction collector, a
+VWD) is listed with no settings.
+
+A module's driver is the driver part that records its module type. An
+integrated LC such as the 1220 Infinity II reports every module as the
+system's type (``G4290B``) while its driver parts record each component's own
+(the pump ``G4281B``, the sampler ``G4282B``), so a module whose type no part
+records is matched by its name instead (:func:`rainbow.agilent.amx.driver_named`:
+``Grad. Pump``, ``Sampler``, ``Column Oven``, ``VWD``), among the method's
+own driver parts. Its ``model`` stays the report's.
+
+A ChemStation .D's ``acq.macaml`` gives ``module_settings`` too, in the same
+keys: a pump's ``solvents`` and ``timetable`` read alike from a .D and an
+.amx. A .D keeps no driver parts, so every module is known by its section
+name the same way (``Binary Pump``, ``Quat. Pump``, ``DAD``,
+``Column Comp.``, ``HiP Sampler``) and read by that driver's entry; any other
+module (a valve, an MSD) is listed with no settings.
+ChemStation's timetable has no starting-conditions row where the method
+starts at the solvent table's percentages, and older ChemStation pumps
+spell the solvent type ``SolventType_SolventName`` where OpenLab writes
+``ExtendedSolventType_Parameter``; both are read as ``solvent``.
 
 Each driver's entry in :data:`rainbow.agilent.amx.MODULES` lists the report
 parameter IDs it reads and the field each is stated as, so reading another
