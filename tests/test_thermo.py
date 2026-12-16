@@ -784,6 +784,25 @@ def test_backup_ms_is_not_decoded_unless_requested(tmp_path, monkeypatch):
     monkeypatch.setattr(finnigan, "read_bytes", refuse)
     datadir = rb.read(path, requested_files=["CAD_1"])
     assert [f.name for f in datadir.datafiles] == ["CAD_1"]
+    # The run's metadata does not depend on which channels were asked for.
+    monkeypatch.undo()
+    assert datadir.metadata["ms_instrument"] == \
+        rb.read(path).metadata["ms_instrument"]
+
+
+def test_two_ms_items_asked_for_as_ms_warns(tmp_path):
+    path = _with_ms(tmp_path, ["ISQEC", "ISQEC_2"])
+    with pytest.warns(UserWarning, match="'ISQEC MS', 'ISQEC_2 MS'"):
+        datadir = rb.read(path, requested_files=["MS"])
+    assert datadir.datafiles == []
+
+
+def test_ms_items_without_distinct_names_are_numbered(tmp_path):
+    path = _with_ms(tmp_path, ["ISQEC", "ISQEC"])
+    assert [f.name for f in rb.read(path).datafiles] == [
+        "CAD_1", "ISQEC MS", "ISQEC (2) MS"]
+    labels = chromeleon._ms_labels([{"name": None}, {"name": None}])
+    assert sorted(labels.values()) == ["MS", "MS (2)"]
 
 
 def test_backup_of_several_injections_decodes_nothing(tmp_path, monkeypatch):

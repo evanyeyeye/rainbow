@@ -83,6 +83,14 @@ def test_netcdf_streaming_record_count():
                                np.arange(4) * 0.5 / 60)
 
 
+def test_netcdf_streaming_lone_record_variable_is_packed():
+    """A lone record variable's records are packed, not padded to 4 bytes:
+    five 2-byte points are five records, not two and a half."""
+    cdf = aia.read_netcdf(_fixture("short_streaming.cdf"))
+    np.testing.assert_array_equal(cdf.variables["ordinate_values"],
+                                  [1, 2, 3, 4, 5])
+
+
 def test_a_run_of_no_points_reads_empty():
     """An export of no points, with each point's time stated, reads as an
     empty signal rather than failing."""

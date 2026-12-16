@@ -856,6 +856,17 @@ def _channel_datafile(name, channel, times, values):
     return aia.channel_datafile(name, times, values, metadata)
 
 
+def _ms_labels(ms_items):
+    """A distinct label for each MS item of an injection, by ``id``: its
+    name, or "MS" where it has none, numbered where two would be the same."""
+    labels, seen = {}, {}
+    for item in ms_items:
+        base = item["name"] or "MS"
+        seen[base] = seen.get(base, 0) + 1
+        labels[id(item)] = base if seen[base] == 1 else f"{base} ({seen[base]})"
+    return labels
+
+
 def _is_telemetry(name):
     from rainbow import aia
     return aia.detector_of(name) is None
@@ -934,32 +945,45 @@ def _read_runs(path, display_precision=0, requested_files=None,
         for sequence, injection, items in raw:
             datafiles = []
             metadata = _run_metadata(backup, sequence, injection)
-            ms_items = [item for item in items if item["kind"] == "ms"]
+            ms_labels = _ms_labels(
+                [item for item in items if item["kind"] == "ms"])
             # Two MS items in one injection would both name their DataFiles
             # "MS"; each is then prefixed with its item's name.
-            prefixed = len(ms_items) > 1
+            prefixed = len(ms_labels) > 1
             instruments = []
+            unmatched = False
             for item in items:
                 name = item["name"]
                 if item["kind"] == "ms":
-                    # Every MS DataFile's name starts with "ms" (or, prefixed,
-                    # with its item's name); skip decoding the .raw when
-                    # requested_files names none of them.
-                    if requested_files and not any(
-                            r.startswith("ms") or (prefixed and r.startswith(
-                                name.lower() + " "))
-                            for r in requested_files):
-                        continue
+                    label = ms_labels[id(item)]
                     data = archive.read(item["member"])
-                    label = f"{os.path.basename(path)}:{injection['name']}/" \
-                            f"{name}"
-                    ms_files, ms_metadata = finnigan.read_bytes(
-                        data, label, display_precision,
-                        None if prefixed else requested_files,
-                        bin_width, labels_only)
+                    where = f"{os.path.basename(path)}:{injection['name']}/" \
+                            f"{label}"
+                    # Every MS DataFile's name starts with "ms" (or, prefixed,
+                    # with its item's label); the scans are decoded only when
+                    # requested_files names one of them. The instrument is
+                    # read either way, so the run's metadata does not depend
+                    # on which channels were asked for.
+                    if prefixed:
+                        wanted = not requested_files or any(
+                            r.startswith(label.lower() + " ")
+                            for r in requested_files)
+                        unmatched = unmatched or bool(requested_files) and \
+                            any(r.startswith("ms") for r in requested_files)
+                    else:
+                        wanted = not requested_files or any(
+                            r.startswith("ms") for r in requested_files)
+                    if wanted:
+                        ms_files, ms_metadata = finnigan.read_bytes(
+                            data, where, display_precision,
+                            None if prefixed else requested_files,
+                            bin_width, labels_only)
+                    else:
+                        ms_files, ms_metadata = [], finnigan.instrument_bytes(
+                            data, where)
                     if prefixed:
                         for datafile in ms_files:
-                            datafile.name = f"{name} {datafile.name}"
+                            datafile.name = f"{label} {datafile.name}"
                         if requested_files:
                             ms_files = [f for f in ms_files
                                         if f.name.lower() in requested_files]
@@ -970,7 +994,7 @@ def _read_runs(path, display_precision=0, requested_files=None,
                             "instrument_serial", "instrument_software",
                             "mz_range") if key in ms_metadata}
                     if prefixed:
-                        instrument["item"] = name
+                        instrument["item"] = label
                     instruments.append(instrument)
                     continue
                 wanted = name.lower() in requested_files \
@@ -988,6 +1012,15 @@ def _read_runs(path, display_precision=0, requested_files=None,
                     continue
                 datafiles.append(_channel_datafile(name, item["channel"],
                                                    times, values))
+            if unmatched and not any(f.name.lower().startswith(
+                    tuple(label.lower() + " " for label in ms_labels.values()))
+                    for f in datafiles):
+                names = ", ".join(f"'{label} MS'"
+                                  for label in ms_labels.values())
+                warnings.warn(
+                    f"{injection['name']} in {os.path.basename(path)} has "
+                    f"several MS detectors, whose DataFiles are named for "
+                    f"each ({names}); name those in requested_files.")
             if instruments:
                 # The first (usually only) MS detector; every one of several.
                 metadata["ms_instrument"] = instruments[0]

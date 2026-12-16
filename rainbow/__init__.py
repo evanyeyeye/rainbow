@@ -295,7 +295,7 @@ def _validate_read_arguments(display_precision, hrms, centroid, telemetry,
     if requested_files is not None and not isinstance(requested_files, list):
         raise Exception("The requested_files argument must be a list.")
     if requested_files:
-        requested_files = list(map(str.lower, requested_files))
+        requested_files = [str(name).lower() for name in requested_files]
     return requested_files
 
 

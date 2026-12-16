@@ -561,6 +561,31 @@ def read_bytes(data, path, display_precision=0, requested_files=None,
     return datafiles, metadata
 
 
+def instrument_bytes(data, path):
+    """
+    The MS instrument of a Thermo .raw file held in memory, and its m/z
+    range, as :func:`read_bytes` reports them, read from the file's headers
+    without its scans.
+
+    Returns:
+        dict: ``instrument``, ``instrument_model``, ``instrument_serial``,
+        ``instrument_software`` and ``mz_range``, where the file states them.
+
+    """
+    if not data.startswith(MAGIC):
+        raise Exception(f"{path} is not a Thermo .raw file.")
+    raw = _Bytes(data)
+    size = len(data)
+    _, _, controllers = _file_info(raw, size)
+    for kind, _, address in controllers:
+        if kind == 0:
+            header = _run_header(raw, address, size)
+            found = _instrument(raw, address + 0x1d38, size)
+            found["mz_range"] = [header["low_mz"], header["high_mz"]]
+            return found
+    return {}
+
+
 def read_metadata(path):
     """
     Reads a Thermo .raw file's metadata and DataFile names without its data.

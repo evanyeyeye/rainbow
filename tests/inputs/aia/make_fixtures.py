@@ -42,14 +42,15 @@ def _name(text):
     return struct.pack(">I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
 
 
-def lone_record_variable(name, values, streaming):
+def lone_record_variable(name, values, streaming, short=False):
     """An AIA chromatogram whose points are the records of its one record
     variable, written by hand to the netCDF-3 classic layout: scipy's writer
     garbles a lone record variable beside scalars. With ``streaming`` its
     record count is left as a writer still streaming leaves it
-    (0xFFFFFFFF)."""
-    NC_DIMENSION, NC_VARIABLE, NC_ATTRIBUTE, NC_CHAR, NC_FLOAT = \
-        10, 11, 12, 2, 5
+    (0xFFFFFFFF). With ``short`` the points are 2-byte integers, whose
+    packed records (2 bytes each) are narrower than a padded one (4)."""
+    NC_DIMENSION, NC_VARIABLE, NC_ATTRIBUTE, NC_CHAR, NC_SHORT, NC_FLOAT = \
+        10, 11, 12, 2, 3, 5
 
     def attribute(key, text):
         raw = text.encode("ascii")
@@ -63,21 +64,22 @@ def lone_record_variable(name, values, streaming):
         attribute("detector_name", "CAD_1") + \
         attribute("detector_unit", "pA")
 
-    def variable(key, dimids, begin):
+    def variable(key, dimids, begin, nc_type=NC_FLOAT):
         return _name(key) + struct.pack(">I", len(dimids)) + \
             b"".join(struct.pack(">I", d) for d in dimids) + \
-            struct.pack(">IIII", 0, 0, NC_FLOAT, 4) + struct.pack(">I", begin)
+            struct.pack(">IIII", 0, 0, nc_type, 4) + struct.pack(">I", begin)
 
     def header(begin_scalar, begin_records):
         return b"CDF\x01" + struct.pack(
             ">I", 0xFFFFFFFF if streaming else len(values)) + dimensions + \
             attributes + struct.pack(">II", NC_VARIABLE, 2) + \
             variable("actual_sampling_interval", [], begin_scalar) + \
-            variable("ordinate_values", [0], begin_records)
+            variable("ordinate_values", [0], begin_records,
+                     NC_SHORT if short else NC_FLOAT)
 
     size = len(header(0, 0))
     data = header(size, size + 4) + struct.pack(">f", 0.5) + \
-        b"".join(struct.pack(">f", v) for v in values)
+        b"".join(struct.pack(">h" if short else ">f", v) for v in values)
     with open(os.path.join(HERE, name), "wb") as f:
         f.write(data)
 
@@ -160,5 +162,6 @@ if __name__ == "__main__":
     other()
     uniform()
     lone_record_variable("points_streaming.cdf", [1, 2, 3, 4], True)
+    lone_record_variable("short_streaming.cdf", [1, 2, 3, 4, 5], True, True)
     aia_on_records("empty.cdf", [], True)
     reference()
