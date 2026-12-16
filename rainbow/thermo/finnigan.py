@@ -140,6 +140,16 @@ class _Bytes:
             return None, offset
         return value, offset + 4 + 2 * length
 
+    def skip_text(self, offset, limit=1024):
+        """The end of the length-prefixed UTF-16 string at ``offset``,
+        whatever its characters are, or None if its length is not one."""
+        if offset + 4 > len(self.data):
+            return None
+        length = self.i32(offset)
+        if not 0 <= length <= limit or offset + 4 + 2 * length > len(self.data):
+            return None
+        return offset + 4 + 2 * length
+
 
 def _file_info(raw, size):
     """
@@ -246,6 +256,13 @@ def _scan_index(raw, header, size):
     if start < trailer <= size and (trailer - start) % count == 0 and \
             (trailer - start) // count in (72, 80, 88):
         stride = (trailer - start) // count
+    if stride < 80:
+        # The data offset is read from bytes 72-79 of an entry; a shorter
+        # entry (as older versions may write) keeps it elsewhere, and no file
+        # with one has been seen to say where.
+        raise Exception(
+            f"The scan index has {stride}-byte entries, a layout rainbow does "
+            f"not read yet.")
     if start + stride * count > size:
         raise Exception("The scan index runs past the end of the file.")
     dtype = np.dtype({
@@ -278,10 +295,15 @@ def _scan_events(raw, header, version):
     offset = header["error_log"]
     errors = raw.u32(offset)
     offset += 4
+    events = {}
     for _ in range(min(errors, 100000)):
         offset += 4                               # time
-        _, offset = raw.text(offset, 1 << 16)
-    events = {}
+        # Skipped by its length alone: a message may hold a newline or a
+        # tab, which text() refuses, and a refusal would leave the offset
+        # where it is and misalign everything after it.
+        offset = raw.skip_text(offset, 1 << 16)
+        if offset is None:
+            return events
     segments = raw.u32(offset)
     offset += 4
     if not 0 < segments <= 1024:

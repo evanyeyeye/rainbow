@@ -55,21 +55,9 @@ def read(path, display_precision='auto', requested_files=None,
     if not isinstance(path, str) or not os.path.isfile(path):
         raise Exception(f"{path} is not a file.")
     if chromeleon.is_cmbx(path):
-        runs = chromeleon.read_injections(
+        _, datafiles, metadata = chromeleon.read_run(
             path, display_precision, requested_files, bin_width, telemetry,
             _labels_only)
-        if len(runs) != 1:
-            name = os.path.basename(path)
-            if not runs:
-                raise Exception(
-                    f"{name} is a Chromeleon backup with no injection data; "
-                    f"rb.read_metadata() reads its sequence, injections, "
-                    f"instrument methods and audit trails.")
-            raise Exception(
-                f"{name} is a Chromeleon backup of {len(runs)} injections, "
-                f"a sequence rather than one run: rb.read_sequence() reads "
-                f"them all.")
-        _, datafiles, metadata = runs[0]
         return DataDirectory(path, datafiles, metadata)
     datafiles, metadata = finnigan.read(
         path, display_precision, requested_files, bin_width, _labels_only)

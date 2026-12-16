@@ -129,6 +129,10 @@ def _fields(blob):
 def _message(blob):
     """A message's fields as a dict of lists, or None if ``blob`` is not
     one."""
+    # A field read as a varint or a fixed-width number is not a message,
+    # though the same field number holds one in the records seen so far.
+    if not isinstance(blob, (bytes, bytearray, memoryview)):
+        return None
     try:
         fields = _fields(blob)
     except ValueError:
@@ -837,11 +841,10 @@ def _run_metadata(backup, sequence, injection):
 
 def _channel_datafile(name, channel, times, values):
     """A channel as a DataFile: a detector's signal when its name says which
-    detector (``CAD_1``, ``UV_VIS_1``), else an analog trace."""
+    detector (``CAD_1``, ``UV_VIS_1``), else an analog trace. Built by the
+    rules an AIA export of the channel is read with."""
     from rainbow import aia
-    from rainbow.datafile import DataFile
-    detector = aia._detector(name, None)
-    metadata = {"signal": name}
+    metadata = {}
     for key in ("unit", "quantity", "device"):
         if channel.get(key):
             metadata[key] = channel[key]
@@ -850,19 +853,12 @@ def _channel_datafile(name, channel, times, values):
         if steps.min() > 0 and steps.max() - steps.min() < 1e-6 * steps.min():
             metadata["sampling_rate"] = round(
                 1 / (float(np.median(steps)) * 60), 9)
-    ylabels = np.array([""])
-    wavelength = aia._wavelength(name, None) if detector == "UV" else None
-    if wavelength is not None:
-        metadata["wavelength"] = wavelength
-        ylabels = np.array([wavelength])
-    return DataFile(name, detector, np.asarray(times, dtype=np.float64),
-                    ylabels, np.asarray(values, dtype=np.float64).reshape(
-                        -1, 1), metadata)
+    return aia.channel_datafile(name, times, values, metadata)
 
 
 def _is_telemetry(name):
     from rainbow import aia
-    return aia._detector(name, None) is None
+    return aia.detector_of(name) is None
 
 
 def read_injections(path, display_precision=0, requested_files=None,
@@ -896,34 +892,86 @@ def read_injections(path, display_precision=0, requested_files=None,
                       telemetry, labels_only)[1]
 
 
+def read_run(path, display_precision=0, requested_files=None,
+             bin_width=1.0, telemetry=False, labels_only=False):
+    """
+    Reads a backup of one injection, as :func:`read_injections` reads each
+    of several.
+
+    A backup of no injection, or of several, raises before any of its raw
+    data is decoded.
+
+    Returns:
+        ``(name, datafiles, metadata)`` of the one injection.
+
+    """
+    return _read_runs(path, display_precision, requested_files, bin_width,
+                      telemetry, labels_only, single=True)[1][0]
+
+
 def _read_runs(path, display_precision=0, requested_files=None,
-               bin_width=1.0, telemetry=False, labels_only=False):
+               bin_width=1.0, telemetry=False, labels_only=False,
+               single=False):
     """The backup as :func:`read` returns it, and its injections as
-    :func:`read_injections` does."""
+    :func:`read_injections` does. With ``single``, a backup that is not of
+    exactly one injection raises, before its raw data is decoded."""
     from rainbow.thermo import finnigan
     runs = []
     with _open(path) as archive:
         backup, raw = _read_backup(path, archive)
+        raw = [entry for entry in raw if entry[2]]
+        if single and len(raw) != 1:
+            name = os.path.basename(path)
+            if not raw:
+                raise Exception(
+                    f"{name} is a Chromeleon backup with no injection data; "
+                    f"rb.read_metadata() reads its sequence, injections, "
+                    f"instrument methods and audit trails.")
+            raise Exception(
+                f"{name} is a Chromeleon backup of {len(raw)} injections, "
+                f"a sequence rather than one run: rb.read_sequence() reads "
+                f"them all.")
         for sequence, injection, items in raw:
-            if not items:
-                continue
             datafiles = []
             metadata = _run_metadata(backup, sequence, injection)
+            ms_items = [item for item in items if item["kind"] == "ms"]
+            # Two MS items in one injection would both name their DataFiles
+            # "MS"; each is then prefixed with its item's name.
+            prefixed = len(ms_items) > 1
+            instruments = []
             for item in items:
                 name = item["name"]
                 if item["kind"] == "ms":
+                    # Every MS DataFile's name starts with "ms" (or, prefixed,
+                    # with its item's name); skip decoding the .raw when
+                    # requested_files names none of them.
+                    if requested_files and not any(
+                            r.startswith("ms") or (prefixed and r.startswith(
+                                name.lower() + " "))
+                            for r in requested_files):
+                        continue
                     data = archive.read(item["member"])
                     label = f"{os.path.basename(path)}:{injection['name']}/" \
                             f"{name}"
                     ms_files, ms_metadata = finnigan.read_bytes(
-                        data, label, display_precision, requested_files,
+                        data, label, display_precision,
+                        None if prefixed else requested_files,
                         bin_width, labels_only)
+                    if prefixed:
+                        for datafile in ms_files:
+                            datafile.name = f"{name} {datafile.name}"
+                        if requested_files:
+                            ms_files = [f for f in ms_files
+                                        if f.name.lower() in requested_files]
                     datafiles.extend(ms_files)
-                    metadata["ms_instrument"] = {
+                    instrument = {
                         key: ms_metadata[key] for key in (
                             "instrument", "instrument_model",
                             "instrument_serial", "instrument_software",
                             "mz_range") if key in ms_metadata}
+                    if prefixed:
+                        instrument["item"] = name
+                    instruments.append(instrument)
                     continue
                 wanted = name.lower() in requested_files \
                     if requested_files else (telemetry
@@ -940,5 +988,10 @@ def _read_runs(path, display_precision=0, requested_files=None,
                     continue
                 datafiles.append(_channel_datafile(name, item["channel"],
                                                    times, values))
+            if instruments:
+                # The first (usually only) MS detector; every one of several.
+                metadata["ms_instrument"] = instruments[0]
+                if prefixed:
+                    metadata["ms_instruments"] = instruments
             runs.append((injection["name"], datafiles, metadata))
     return backup, runs

@@ -7,7 +7,11 @@ Tests for the AIA (ANDI) chromatography reader and its netCDF-3 decoder.
 - tests/inputs/clarity/cerise.cdf and denim.cdf: Clarity's AIA exports of
   cerise.prm and denim.prm, whose signals the .prm reader decodes on its own,
   so the two readers check each other.
+- tests/inputs/aia: small netCDF files, and what scipy reads from the
+  exports above, written by tests/inputs/aia/make_fixtures.py so the suite
+  needs no scipy of its own.
 """
+import json
 import os
 import shutil
 
@@ -22,52 +26,69 @@ CLARITY = os.path.join("tests", "inputs", "clarity")
 CERISE = os.path.join(CLARITY, "cerise.cdf")
 DENIM = os.path.join(CLARITY, "denim.cdf")
 FILES = (IVORY, CERISE, DENIM)
+FIXTURES = os.path.join("tests", "inputs", "aia")
+
+
+def _fixture(name):
+    return os.path.join(FIXTURES, name)
+
+
+def _reference():
+    with open(_fixture("scipy_reference.json")) as f:
+        described = json.load(f)
+    return described, np.load(_fixture("scipy_reference.npz"))
 
 
 @pytest.mark.parametrize("path", FILES)
 def test_netcdf_matches_scipy(path):
-    """Every variable and attribute decodes as scipy's reader decodes it."""
-    netcdf = pytest.importorskip("scipy.io").netcdf_file
+    """Every variable and attribute decodes as scipy's reader decodes it
+    (as make_fixtures.py recorded it)."""
+    described, arrays = _reference()
+    theirs = described[os.path.basename(path)]
     ours = aia.read_netcdf(path)
-    with netcdf(path, "r", mmap=False) as theirs:
-        assert set(ours.variables) == set(theirs.variables)
-        for name, variable in theirs.variables.items():
-            if variable.typecode() == "c":
-                continue
-            np.testing.assert_array_equal(
-                np.asarray(ours.variables[name]), variable.data, err_msg=name)
-        for name, value in theirs._attributes.items():
-            if isinstance(value, bytes):
-                assert ours.attributes[name] == \
-                    value.split(b"\x00")[0].decode("latin-1"), name
-            else:
-                np.testing.assert_array_equal(ours.attributes[name], value)
-        assert ours.dimensions == dict(theirs.dimensions)
+    assert set(ours.variables) == set(theirs["variables"])
+    for name in theirs["variables"]:
+        if name in theirs["text_variables"]:
+            continue
+        np.testing.assert_array_equal(
+            np.asarray(ours.variables[name]),
+            arrays[f"{os.path.basename(path)}/{name}"], err_msg=name)
+    for name, value in theirs["attributes"].items():
+        if isinstance(value, str):
+            assert ours.attributes[name] == value, name
+        else:
+            np.testing.assert_array_equal(ours.attributes[name], value)
+    assert ours.dimensions == theirs["dimensions"]
 
 
-def test_netcdf_record_variables(tmp_path):
+def test_netcdf_record_variables():
     """Record variables (on the unlimited dimension) are de-interleaved,
     and a 64-bit-offset file reads like a classic one."""
-    netcdf = pytest.importorskip("scipy.io").netcdf_file
     for version in (1, 2):
-        path = str(tmp_path / f"records{version}.cdf")
-        with netcdf(path, "w", version=version) as f:
-            f.createDimension("time", None)
-            f.createDimension("pair", 2)
-            a = f.createVariable("a", "f", ("time",))
-            b = f.createVariable("b", "d", ("time", "pair"))
-            c = f.createVariable("c", "i", ("pair",))
-            a[:] = np.arange(5, dtype=np.float32)
-            b[:] = np.arange(10, dtype=np.float64).reshape(5, 2) / 4
-            c[:] = [7, 9]
-            f.title = b"records"
-        cdf = aia.read_netcdf(path)
+        cdf = aia.read_netcdf(_fixture(f"records{version}.cdf"))
         assert cdf.version == version
         np.testing.assert_array_equal(cdf.variables["a"], np.arange(5))
         np.testing.assert_array_equal(cdf.variables["b"],
                                       np.arange(10).reshape(5, 2) / 4)
         np.testing.assert_array_equal(cdf.variables["c"], [7, 9])
         assert cdf.attributes["title"] == "records"
+
+
+def test_netcdf_streaming_record_count():
+    """A file whose record count was left as 'streaming' has its records
+    counted from the file's size, not read as none."""
+    datafile = rb.read(_fixture("points_streaming.cdf")).datafiles[0]
+    np.testing.assert_array_equal(datafile.data.reshape(-1), [1, 2, 3, 4])
+    np.testing.assert_allclose(datafile.xlabels,
+                               np.arange(4) * 0.5 / 60)
+
+
+def test_a_run_of_no_points_reads_empty():
+    """An export of no points, with each point's time stated, reads as an
+    empty signal rather than failing."""
+    datafile = rb.read(_fixture("empty.cdf")).datafiles[0]
+    assert datafile.data.size == 0
+    assert datafile.xlabels.size == 0
 
 
 def test_netcdf_rejects_other_files(tmp_path):
@@ -211,32 +232,15 @@ def test_timestamp():
     assert aia._timestamp("yesterday") is None
 
 
-def test_not_an_aia_file(tmp_path):
-    netcdf = pytest.importorskip("scipy.io").netcdf_file
-    path = str(tmp_path / "other.cdf")
-    with netcdf(path, "w") as f:
-        f.createDimension("x", 2)
-        f.createVariable("y", "f", ("x",))[:] = [1, 2]
+def test_not_an_aia_file():
     with pytest.raises(Exception, match="not an AIA"):
-        rb.read(path)
+        rb.read(_fixture("other.cdf"))
 
 
-def test_uniform_sampling_without_retention_times(tmp_path):
+def test_uniform_sampling_without_retention_times():
     """A file that states only the sampling interval and delay (as the AIA
     standard allows) gets its time axis from them."""
-    netcdf = pytest.importorskip("scipy.io").netcdf_file
-    path = str(tmp_path / "uniform.cdf")
-    with netcdf(path, "w") as f:
-        f.createDimension("point_number", 4)
-        f.createVariable("ordinate_values", "f", ("point_number",))[:] = \
-            [1, 2, 3, 4]
-        f.createVariable("actual_sampling_interval", "f", ()).data[...] = \
-            0.5
-        f.createVariable("actual_delay_time", "f", ()).data[...] = 6.0
-        f.retention_unit = b"Seconds"
-        f.detector_name = b"UV_VIS_1"
-        f.detector_unit = b"mAU"
-        f.dataset_origin = b"Thermo Fisher Scientific"
+    path = _fixture("uniform.cdf")
     datafile = rb.read(path).datafiles[0]
     np.testing.assert_allclose(datafile.xlabels,
                                [0.1, 0.1 + 0.5 / 60, 0.1 + 1 / 60, 0.125])

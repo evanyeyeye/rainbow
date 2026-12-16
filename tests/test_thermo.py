@@ -744,3 +744,88 @@ def test_examples_folder():
             checked += 1
     if not checked:
         pytest.skip(f"no Chromeleon files in {folder}")
+
+
+# Review fixes ---------------------------------------------------------------
+
+def _with_ms(tmp_path, items):
+    """jade.cmbx with ivory.raw added as each of the MS raw items named."""
+    with open(IVORY, "rb") as f:
+        raw = f.read()
+    elements = "".join(
+        f'<ChromeleonElement Id="{30 + i}" Name="{name}" ItemType='
+        f'"Dionex.Chromeleon.Data.MSRawItem" RawDataFilename="{30 + i}_ms.raw"'
+        f' />' for i, name in enumerate(items))
+    return _rebuild(JADE, tmp_path / "ms.cmbx",
+                    lambda xml: xml.replace('<ChromeleonElement Id="9"',
+                                            elements + '<ChromeleonElement '
+                                            'Id="9"'),
+                    [(f"{30 + i}_ms.raw", raw) for i in range(len(items))])
+
+
+def test_backup_with_two_ms_items_names_each(tmp_path):
+    path = _with_ms(tmp_path, ["ISQEC", "ISQEC_2"])
+    datadir = rb.read(path)
+    assert [f.name for f in datadir.datafiles] == [
+        "CAD_1", "ISQEC MS", "ISQEC_2 MS"]
+    assert [i["item"] for i in datadir.metadata["ms_instruments"]] == [
+        "ISQEC", "ISQEC_2"]
+    assert datadir.metadata["ms_instrument"] == \
+        datadir.metadata["ms_instruments"][0]
+    only = rb.read(path, requested_files=["ISQEC_2 MS"])
+    assert [f.name for f in only.datafiles] == ["ISQEC_2 MS"]
+
+
+def test_backup_ms_is_not_decoded_unless_requested(tmp_path, monkeypatch):
+    path = _with_ms(tmp_path, ["ISQEC"])
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the .raw was decoded")
+    monkeypatch.setattr(finnigan, "read_bytes", refuse)
+    datadir = rb.read(path, requested_files=["CAD_1"])
+    assert [f.name for f in datadir.datafiles] == ["CAD_1"]
+
+
+def test_backup_of_several_injections_decodes_nothing(tmp_path, monkeypatch):
+    def second(xml):
+        start = xml.index('<ChromeleonElement Id="2"')
+        end = xml.index('<ChromeleonElement Id="4"')
+        injection = xml[start:end].replace('Name="SST_Sample_Anon02"',
+                                           'Name="Second"', 1)
+        return xml[:end] + injection + xml[end:]
+    path = _rebuild(JADE, tmp_path / "two.cmbx", second)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a channel was decoded")
+    monkeypatch.setattr(chromeleon, "signal", refuse)
+    with pytest.raises(Exception, match="2 injections"):
+        rb.read(path)
+
+
+def test_a_number_is_not_a_message():
+    assert chromeleon._message(7) is None
+    assert chromeleon._message(b"\x08\x07") == {1: [7]}
+    # A path through a field that is a number, not a message, ends there.
+    assert chromeleon._first({1: [7]}, 1, 2) is None
+
+
+def test_short_scan_index_entries_are_refused():
+    raw = finnigan._Bytes(bytes(400))
+    header = {"first_scan": 1, "last_scan": 2, "scan_index": 0,
+              "scan_trailer": 144}
+    with pytest.raises(Exception, match="72-byte entries"):
+        finnigan._scan_index(raw, header, 400)
+
+
+def test_an_error_message_with_a_newline_is_stepped_over(monkeypatch):
+    message = "a\nb".encode("utf-16-le")
+    data = (struct.pack("<II", 1, 0) + struct.pack("<i", 3) + message
+            + struct.pack("<II", 1, 1) + bytes(48))
+    seen = []
+
+    def describe(preamble):
+        seen.append(preamble)
+        return None
+    monkeypatch.setattr(finnigan, "_describe", describe)
+    finnigan._scan_events(finnigan._Bytes(data), {"error_log": 0}, 66)
+    assert seen == [bytes(48)]

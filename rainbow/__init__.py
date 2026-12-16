@@ -280,6 +280,25 @@ def _unreadable(path, what="read"):
     return Exception("Rainbow cannot {} {}.{}".format(what, path, hint))
 
 
+def _validate_read_arguments(display_precision, hrms, centroid, telemetry,
+                             peaks, bin_width, requested_files):
+    """
+    The argument checks rb.read and rb.read_sequence share, for every
+    vendor. Returns ``requested_files`` lower-cased (or as given, if empty).
+    """
+    _validate_display_precision(display_precision)
+    for name, flag in (("hrms", hrms), ("centroid", centroid),
+                       ("telemetry", telemetry), ("peaks", peaks)):
+        if not isinstance(flag, bool):
+            raise Exception(f"The {name} flag must be a boolean.")
+    _validate_bin_width(bin_width)
+    if requested_files is not None and not isinstance(requested_files, list):
+        raise Exception("The requested_files argument must be a list.")
+    if requested_files:
+        requested_files = list(map(str.lower, requested_files))
+    return requested_files
+
+
 def read(path, display_precision='auto', hrms=False, requested_files=None,
          telemetry=False, centroid=False, format=None, bin_width=None,
          peaks=False, _labels_only=False, **removed):
@@ -384,20 +403,6 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
     elif not isinstance(path, str) or not os.path.isdir(path):
         raise Exception(f"{path} is not a directory.")
 
-    _validate_display_precision(display_precision)
-
-    if not isinstance(hrms, bool):
-        raise Exception(f"The hrms flag must be a boolean.")
-
-    if not isinstance(centroid, bool):
-        raise Exception(f"The centroid flag must be a boolean.")
-
-    if not isinstance(telemetry, bool):
-        raise Exception("The telemetry flag must be a boolean.")
-
-    if not isinstance(peaks, bool):
-        raise Exception("The peaks flag must be a boolean.")
-
     # display_precision is a label precision (decimals for the reported m/z),
     # and is cosmetic: it rounds the labels, never the data. 'auto' is finalized
     # per file inside each parser, where the acquisition is actually known:
@@ -414,13 +419,9 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
     # distinctly, the parser warns; it is not an error.) Whether a bin_width is
     # finer than the channel can support is checked after the read, where the
     # parsed channels say which floor applies.
-    _validate_bin_width(bin_width)
-
-    if requested_files is not None and not isinstance(requested_files, list):
-        raise Exception(f"The requested_files argument must be a list.")
-
-    if requested_files:
-        requested_files = list(map(str.lower, requested_files))
+    requested_files = _validate_read_arguments(
+        display_precision, hrms, centroid, telemetry, peaks, bin_width,
+        requested_files)
 
     datadir = None
     if vendor == 'agilent':
@@ -820,13 +821,9 @@ def read_sequence(path, display_precision='auto', hrms=False,
             vendor in (None, 'thermo') and thermo.chromeleon.is_cmbx(path):
         if removed:
             _reject_removed_arguments("read_sequence", removed)
-        for name, flag in (("hrms", hrms), ("centroid", centroid),
-                           ("telemetry", telemetry), ("peaks", peaks)):
-            if not isinstance(flag, bool):
-                raise Exception(f"The {name} flag must be a boolean.")
-        if requested_files is not None and \
-                not isinstance(requested_files, list):
-            raise Exception("The requested_files argument must be a list.")
+        requested_files = _validate_read_arguments(
+            display_precision, hrms, centroid, telemetry, peaks, bin_width,
+            requested_files)
         datasequence = thermo.read_sequence(
             path, display_precision, requested_files, bin_width, telemetry)
         if peaks:
@@ -844,30 +841,12 @@ def read_sequence(path, display_precision='auto', hrms=False,
     if not isinstance(path, str) or not os.path.isdir(path):
         raise Exception(f"{path} is not a directory.")
 
-    _validate_display_precision(display_precision)
-
-    if not isinstance(hrms, bool):
-        raise Exception("The hrms flag must be a boolean.")
-
-    if not isinstance(centroid, bool):
-        raise Exception("The centroid flag must be a boolean.")
-
-    if not isinstance(telemetry, bool):
-        raise Exception("The telemetry flag must be a boolean.")
-
-    if not isinstance(peaks, bool):
-        raise Exception("The peaks flag must be a boolean.")
-
     if removed:
         _reject_removed_arguments("read_sequence", removed)
 
-    _validate_bin_width(bin_width)
-
-    if requested_files is not None and not isinstance(requested_files, list):
-        raise Exception("The requested_files argument must be a list.")
-
-    if requested_files:
-        requested_files = list(map(str.lower, requested_files))
+    requested_files = _validate_read_arguments(
+        display_precision, hrms, centroid, telemetry, peaks, bin_width,
+        requested_files)
 
     datasequence = None
     if vendor == 'agilent':

@@ -199,7 +199,21 @@ def read_netcdf(path):
     record_vars = sum(is_record)
     record_size = sum(entry[4] for entry, rec in zip(layout, is_record) if rec)
     if records == 0xFFFFFFFF:          # still being written: count them
-        records = 0
+        # The records run from the first record variable to the end of the
+        # file, each as long as the stride the variables are read with below.
+        record_layout = [entry for entry, rec in zip(layout, is_record)
+                         if rec]
+        stride = record_size
+        if record_vars == 1:
+            _, dimids, _, nc_type, _, _ = record_layout[0]
+            if nc_type in _TYPES:
+                stride = _TYPES[nc_type][1] * int(np.prod(
+                    [dimensions[i][1] for i in dimids[1:]], dtype=np.int64))
+        if record_layout and stride > 0:
+            first = min(entry[5] for entry in record_layout)
+            records = max(0, (len(data) - first) // stride)
+        else:
+            records = 0
 
     variables, variable_attributes = {}, {}
     for (name, dimids, var_attributes, nc_type, vsize, begin), record \
@@ -375,6 +389,8 @@ def _signal(cdf):
         if stated.size != values.size or not np.all(np.isfinite(stated)) \
                 or np.any(np.abs(stated) >= 9.9e36):
             stated = None           # absent, or the fill value (Clarity)
+    if stated is not None and stated.size == 0:
+        return stated, values       # a run that recorded no points
     if stated is not None:
         if uniform is not None:
             # Two float32 steps of the largest time: rounding, not sampling.
@@ -514,6 +530,44 @@ def _peaks(cdf, signal, unit, wavelength):
             "metadata": None, "processing": None, "alternates": []}
 
 
+def detector_of(name, unit=None):
+    """The detector a channel's name (or its absorbance unit) says, as
+    rainbow names detectors, or None for an analog trace."""
+    return _detector(name, unit)
+
+
+def channel_datafile(name, times, values, metadata, unit=None,
+                     comments=None):
+    """
+    One chromatogram channel as a DataFile, by the rules an AIA export and
+    a Chromeleon backup share: the detector from the channel's name (or its
+    absorbance unit), and a UV signal labelled with the wavelength its name
+    (or ``comments``) states.
+
+    Args:
+        name (str): The channel's name (``CAD_1``, ``UV_VIS_1``).
+        times (array): Retention times in minutes.
+        values (array): The signal.
+        metadata (dict): The DataFile's metadata; ``signal`` and, for a UV
+            signal, ``wavelength`` are added.
+        unit (str, optional): The signal's unit.
+        comments (str, optional): Further text that may state a wavelength.
+
+    """
+    detector = _detector(name, unit)
+    metadata = {"signal": name, **metadata}
+    wavelength = _wavelength(name, comments) if detector == "UV" else None
+    if wavelength is not None:
+        metadata["wavelength"] = wavelength
+        ylabels = np.array([wavelength])
+    else:
+        ylabels = np.array([""])
+    return DataFile(name, detector, np.asarray(times, dtype=np.float64),
+                    ylabels,
+                    np.asarray(values, dtype=np.float64).reshape(-1, 1),
+                    metadata)
+
+
 def parse(path, requested_files=None, peaks=False):
     """
     Parses an AIA chromatography file.
@@ -555,7 +609,7 @@ def parse(path, requested_files=None, peaks=False):
         return [], metadata, groups
 
     times, values = _signal(cdf)
-    file_metadata = {"signal": signal}
+    file_metadata = {}
     if unit:
         file_metadata["unit"] = unit
     interval = _scalar(cdf.variables.get("actual_sampling_interval"))
@@ -564,13 +618,10 @@ def parse(path, requested_files=None, peaks=False):
             _string(attributes, "retention_unit", "retention_units"))
         file_metadata["sampling_rate"] = round(1 / (interval * per_unit * 60),
                                                9)
-    if detector == "UV" and wavelength is not None:
-        file_metadata["wavelength"] = wavelength
-        ylabels = np.array([wavelength])
-    else:
-        ylabels = np.array([""])
-    datafile = DataFile(signal, detector, times, ylabels,
-                        values.reshape(-1, 1), file_metadata)
+    datafile = channel_datafile(
+        signal, times, values, file_metadata, unit,
+        _string(attributes, "detector_method_comments"))
+    file_metadata = datafile.metadata
     for group in groups:
         group["metadata"] = dict(file_metadata)
     return [datafile], metadata, groups
