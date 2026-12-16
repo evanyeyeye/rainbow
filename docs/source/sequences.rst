@@ -16,7 +16,9 @@ currently implemented for Agilent: a directory of ``.D`` injection
 subdirectories, whether ChemStation or OpenLab wrote them. A directory of
 OpenLab ``.dx`` archives is not a sequence directory to rainbow, since the
 injections are files rather than subdirectories; read those one at a time with
-:code:`rb.read`.
+:code:`rb.read`. A Chromeleon backup (``.cmbx``) is one file
+that holds a sequence, and :code:`rb.read_sequence` reads it too: see
+:doc:`thermo/cmbx`.
 
 A sequence is more than a single run
 ------------------------------------

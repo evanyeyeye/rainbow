@@ -4,7 +4,7 @@ from rainbow._version import __version__
 from rainbow.datafile import DataFile
 from rainbow.datadirectory import DataDirectory
 from rainbow.datasequence import DataSequence
-from rainbow import agilent, dataapex, waters
+from rainbow import agilent, aia, dataapex, thermo, waters
 from rainbow._binning import MZ_FLOORS, RECORDED, is_recorded as _is_recorded
 from rainbow.asm import (asm_technique, device_of, from_asm, iso_timestamp,
                          measurements, peaks_from_asm, sequence_from_asm)
@@ -15,7 +15,7 @@ from rainbow.asm import (asm_technique, device_of, from_asm, iso_timestamp,
 # working, which a lazy attribute alone would quietly drop.
 __all__ = [
     'DataFile', 'DataDirectory', 'DataSequence',
-    'agilent', 'waters', 'dataapex', 'debug',
+    'agilent', 'waters', 'dataapex', 'thermo', 'aia', 'debug',
     'read', 'read_sequence', 'read_metadata', 'mz_resolution',
     'from_asm', 'sequence_from_asm', 'peaks_from_asm', 'measurements', 'device_of',
     'iso_timestamp',
@@ -53,7 +53,7 @@ def __dir__():
 
 
 # Vendor parsers that rainbow can dispatch to.
-VENDORS = ('agilent', 'waters', 'dataapex')
+VENDORS = ('agilent', 'waters', 'dataapex', 'thermo', 'aia')
 
 
 # The m/z argument rules live in rainbow._arguments, so rb.read, rb.read_sequence
@@ -170,8 +170,10 @@ def _detect_vendor(path):
     Determines which vendor parser to use for a path.
 
     The path's extension is tried first (.D/.dx/.sirslt -> Agilent, .raw ->
-    Waters, .prm -> DataApex Clarity),
-    which preserves rainbow's historical behavior exactly. If the extension is
+    Waters, .prm -> DataApex Clarity, .cmbx -> Thermo Chromeleon, .cdf ->
+    AIA), which preserves rainbow's historical behavior exactly. A .raw that
+    is a file rather than a folder is a Thermo .raw, which starts with the
+    Finnigan magic. If the extension is
     unrecognized and the path is a directory, its contents are sniffed for a
     vendor signature (and a file is checked for the Clarity archive's magic),
     so datasets whose folders were renamed without the
@@ -180,10 +182,12 @@ def _detect_vendor(path):
     readable -- it never changes how an already-recognized path is parsed.
 
     Args:
-        path (str): Path of the directory, .dx file or .prm file.
+        path (str): Path of the directory, or of a .dx, .prm, .raw, .cmbx or
+            .cdf file.
 
     Returns:
-        Vendor name ('agilent', 'waters' or 'dataapex'), or None.
+        Vendor name ('agilent', 'waters', 'dataapex', 'thermo' or 'aia'), or
+        None.
 
     """
     if not isinstance(path, str):
@@ -192,9 +196,16 @@ def _detect_vendor(path):
     if ext in ('.d', '.dx', '.sirslt'):
         return 'agilent'
     if ext == '.raw':
+        # A Waters .raw is a folder; a Thermo .raw is one file.
+        if os.path.isfile(path) and thermo.finnigan.is_finnigan(path):
+            return 'thermo'
         return 'waters'
     if ext == '.prm':
         return 'dataapex'
+    if ext == '.cmbx':
+        return 'thermo'
+    if ext == '.cdf':
+        return 'aia'
     if os.path.isdir(path):
         return sniff_vendor(path)
     # A Clarity chromatogram renamed without its .prm suffix still starts
@@ -202,10 +213,17 @@ def _detect_vendor(path):
     if ext != '.seq' and os.path.isfile(path):
         try:
             with open(path, 'rb') as f:
-                if f.read(2) == dataapex.clarity.MAGIC:
-                    return 'dataapex'
+                head = f.read(len(thermo.finnigan.MAGIC))
         except OSError:
-            pass
+            return None
+        if head[:2] == dataapex.clarity.MAGIC:
+            return 'dataapex'
+        if head == thermo.finnigan.MAGIC:
+            return 'thermo'
+        if aia.is_netcdf(path):
+            return 'aia'
+        if thermo.chromeleon.is_cmbx(path):
+            return 'thermo'
     return None
 
 
@@ -253,11 +271,32 @@ def _unreadable(path, what="read"):
                 ".raw), pass "
                 "format='agilent' or format='waters' to name the parser.")
     elif isinstance(path, str) and os.path.isfile(path):
-        hint = (" rainbow reads a file only as an Agilent .dx archive or a "
-                "Clarity .prm chromatogram; anything else is a directory.")
+        hint = (" rainbow reads a file only as an Agilent .dx archive, a "
+                "Clarity .prm chromatogram, a Thermo .raw, a Chromeleon "
+                ".cmbx backup or an AIA .cdf; anything else is a "
+                "directory.")
     # A path that does not exist never reaches here: the vendor parsers raise
     # "<path> is not a directory" first, which already says what is wrong.
     return Exception("Rainbow cannot {} {}.{}".format(what, path, hint))
+
+
+def _validate_read_arguments(display_precision, hrms, centroid, telemetry,
+                             peaks, bin_width, requested_files):
+    """
+    The argument checks rb.read and rb.read_sequence share, for every
+    vendor. Returns ``requested_files`` lower-cased (or as given, if empty).
+    """
+    _validate_display_precision(display_precision)
+    for name, flag in (("hrms", hrms), ("centroid", centroid),
+                       ("telemetry", telemetry), ("peaks", peaks)):
+        if not isinstance(flag, bool):
+            raise Exception(f"The {name} flag must be a boolean.")
+    _validate_bin_width(bin_width)
+    if requested_files is not None and not isinstance(requested_files, list):
+        raise Exception("The requested_files argument must be a list.")
+    if requested_files:
+        requested_files = [str(name).lower() for name in requested_files]
+    return requested_files
 
 
 def read(path, display_precision='auto', hrms=False, requested_files=None,
@@ -283,13 +322,18 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
 
     The vendor is normally detected from the path: a .D/.dx/.sirslt path is \
         read as \
-        Agilent, a .raw path as Waters and a .prm file as a DataApex \
-        Clarity chromatogram. A directory whose name lacks that \
-        suffix is identified from its contents instead. Pass ``format`` \
-        ('agilent', 'waters' or 'dataapex') to override detection entirely.
+        Agilent, a .raw folder as Waters, a .raw file as Thermo (the MS \
+        data Chromeleon and Xcalibur write), a .prm file as a DataApex \
+        Clarity chromatogram, a .cmbx file as the one injection of a \
+        Chromeleon backup and a .cdf file as an AIA chromatogram (the \
+        export of Chromeleon, Clarity, Empower and OpenLab). A directory \
+        whose name lacks that suffix is identified from its contents \
+        instead. Pass ``format`` ('agilent', 'waters', 'dataapex', \
+        'thermo' or 'aia') to override detection entirely.
 
     Args:
-        path (str): Path of the directory, or of a .dx or .prm file.
+        path (str): Path of the directory, or of a .dx, .prm, Thermo .raw,
+            Chromeleon .cmbx or .cdf file.
         display_precision (int or 'auto', optional): Decimals for the displayed
             m/z (and other ylabel) labels. Cosmetic: it rounds the labels and
             never merges data. Where a coarse value would round neighbouring
@@ -303,11 +347,14 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
             unit-resolution data (UV, GC/quadrupole MS, Waters).
         hrms (bool, optional): Flag for Agilent HRMS (MSProfile.bin) parsing.
         requested_files (list, optional): List of filenames to parse.
-        telemetry (bool, optional): Flag for Agilent .dx telemetry traces.
+        telemetry (bool, optional): Flag for instrument telemetry traces
+            (pressures, temperatures) in an Agilent .dx or a Chromeleon
+            backup.
         centroid (bool, optional): Flag for Agilent MassHunter centroid
             (MSPeak.bin) parsing.
         format (str, optional): Force the vendor parser ('agilent',
-            'waters' or 'dataapex'), bypassing extension/content detection.
+            'waters', 'dataapex', 'thermo' or 'aia'), bypassing
+            extension/content detection.
         bin_width (float, optional): Width in daltons of each m/z bin: the lossy
             binning control that sums intensities into a shared grid. It applies
             to MS channels only, never to a UV or wavelength axis. For regular
@@ -334,8 +381,10 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
             whole sequence. For Agilent they come from the result document of
             the sequence the run sits in (``sequence.acaml`` beside it), or
             else from the run's own (``sequence.acam_`` inside it); a run with
-            neither has none. Waters results, a .dx archive's and a Clarity
-            .prm's are not read; asking for them warns.
+            neither has none. An AIA .cdf's are its own peak table. Waters
+            results, a .dx archive's, a Clarity .prm's and a Thermo .raw's
+            are not read, and a Chromeleon backup holds none; asking for
+            them warns.
 
     Returns:
         DataDirectory representing the directory.
@@ -346,27 +395,13 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
     vendor = _resolve_vendor(path, format)
 
     ext = os.path.splitext(path)[1].lower() if isinstance(path, str) else ''
-    if ext == '.dx' or vendor == 'dataapex':
+    if ext == '.dx' or vendor in ('dataapex', 'thermo', 'aia'):
         if not isinstance(path, str) or not os.path.isfile(path):
             raise Exception(f"{path} is not a file.")
     elif vendor is None and isinstance(path, str) and os.path.isfile(path):
         raise _unreadable(path, "read")
     elif not isinstance(path, str) or not os.path.isdir(path):
         raise Exception(f"{path} is not a directory.")
-
-    _validate_display_precision(display_precision)
-
-    if not isinstance(hrms, bool):
-        raise Exception(f"The hrms flag must be a boolean.")
-
-    if not isinstance(centroid, bool):
-        raise Exception(f"The centroid flag must be a boolean.")
-
-    if not isinstance(telemetry, bool):
-        raise Exception("The telemetry flag must be a boolean.")
-
-    if not isinstance(peaks, bool):
-        raise Exception("The peaks flag must be a boolean.")
 
     # display_precision is a label precision (decimals for the reported m/z),
     # and is cosmetic: it rounds the labels, never the data. 'auto' is finalized
@@ -384,13 +419,9 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
     # distinctly, the parser warns; it is not an error.) Whether a bin_width is
     # finer than the channel can support is checked after the read, where the
     # parsed channels say which floor applies.
-    _validate_bin_width(bin_width)
-
-    if requested_files is not None and not isinstance(requested_files, list):
-        raise Exception(f"The requested_files argument must be a list.")
-
-    if requested_files:
-        requested_files = list(map(str.lower, requested_files))
+    requested_files = _validate_read_arguments(
+        display_precision, hrms, centroid, telemetry, peaks, bin_width,
+        requested_files)
 
     datadir = None
     if vendor == 'agilent':
@@ -419,6 +450,21 @@ def read(path, display_precision='auto', hrms=False, requested_files=None,
                 f"chromatogram; {os.path.basename(path)} is read without "
                 f"them.")
             datadir.peaks = []
+    elif vendor == 'thermo':
+        datadir = thermo.read(path, display_precision, requested_files,
+                              bin_width, telemetry, _labels_only)
+        if peaks:
+            import warnings
+            # Said for the reason given for Waters. A backup holds none
+            # either: Chromeleon integrates when it shows a chromatogram.
+            what = ("A Chromeleon backup" if thermo.chromeleon.is_cmbx(path)
+                    else "A Thermo .raw")
+            warnings.warn(
+                f"{what} holds no integrated peaks; "
+                f"{os.path.basename(path)} is read without them.")
+            datadir.peaks = []
+    elif vendor == 'aia':
+        datadir = aia.read(path, requested_files, peaks=peaks)
 
     if datadir is None:
         raise _unreadable(path, "read")
@@ -440,7 +486,7 @@ def _state_recorded_spacing(datafiles):
     from rainbow._binning import recorded_spacing
     for datafile in datafiles:
         if datafile.detector != 'MS' or hasattr(datafile, 'mass_labels') \
-                or _is_selected_ion(datafile):
+                or _has_no_measurable_grid(datafile):
             continue
         spacing = recorded_spacing(datafile.ylabels)
         if spacing is not None:
@@ -547,6 +593,10 @@ def _has_no_measurable_grid(datafile):
     """
     if _is_selected_ion(datafile):
         return True                 # chosen ions, not a swept range
+    if getattr(datafile, '_mz_is_continuous', False):
+        # Calibrated m/z stored as floats on no lattice (a Thermo centroid):
+        # on a shared axis too, the gaps are only float rounding.
+        return True
     return (hasattr(datafile, 'mass_labels')
             and not getattr(datafile, '_per_scan_axis_is_a_grid', True)
             and not getattr(datafile, '_mz_is_quantized', False))
@@ -722,7 +772,7 @@ def read_sequence(path, display_precision='auto', hrms=False,
                   requested_files=None, telemetry=False, centroid=False,
                   peaks=False, format=None, bin_width=None, **removed):
     """
-    Reads a multi-injection sequence directory.
+    Reads a multi-injection sequence directory or Chromeleon backup.
 
     Where :func:`read` reads a single run, this reads the whole sequence: a
     directory holding one injection subdirectory per sample, plus the
@@ -733,15 +783,18 @@ def read_sequence(path, display_precision='auto', hrms=False,
 
     The vendor is detected from the injection subdirectories (.D means Agilent,
     .raw means Waters); pass ``format`` to override detection. Sequence reading
-    is currently implemented for Agilent.
+    is currently implemented for Agilent, and for a Chromeleon backup
+    (.cmbx), one file that holds a sequence's injections: each injection
+    with raw data is read as :func:`read` reads a backup of one.
 
     Args:
-        path (str): Path of the sequence directory.
+        path (str): Path of the sequence directory, or of a .cmbx file.
         display_precision (int or 'auto', optional): Decimals for displayed m/z
             labels (cosmetic).
         hrms (bool, optional): Flag for Agilent HRMS (MSProfile.bin) parsing.
         requested_files (list, optional): List of filenames to parse.
-        telemetry (bool, optional): Flag for Agilent .dx telemetry traces.
+        telemetry (bool, optional): Flag for instrument telemetry traces
+            (Agilent .dx, Chromeleon backup).
         centroid (bool, optional): Flag for Agilent MassHunter centroid
             (MSPeak.bin) parsing.
         peaks (bool, optional): Flag for reading the integrated peaks from
@@ -763,33 +816,37 @@ def read_sequence(path, display_precision='auto', hrms=False,
     else:
         vendor = _detect_sequence_vendor(path)
 
+    # A Chromeleon backup is one file holding a whole sequence.
+    if isinstance(path, str) and os.path.isfile(path) and \
+            vendor in (None, 'thermo') and thermo.chromeleon.is_cmbx(path):
+        if removed:
+            _reject_removed_arguments("read_sequence", removed)
+        requested_files = _validate_read_arguments(
+            display_precision, hrms, centroid, telemetry, peaks, bin_width,
+            requested_files)
+        datasequence = thermo.read_sequence(
+            path, display_precision, requested_files, bin_width, telemetry)
+        if peaks:
+            import warnings
+            warnings.warn(
+                f"A Chromeleon backup holds no integrated peaks; "
+                f"{os.path.basename(path)} is read without them.")
+            for injection in datasequence.injections:
+                injection.peaks = []
+        _warn_bin_width_floor(
+            [datafile for injection in datasequence.injections
+             for datafile in injection.datafiles], bin_width, 'thermo')
+        return datasequence
+
     if not isinstance(path, str) or not os.path.isdir(path):
         raise Exception(f"{path} is not a directory.")
-
-    _validate_display_precision(display_precision)
-
-    if not isinstance(hrms, bool):
-        raise Exception("The hrms flag must be a boolean.")
-
-    if not isinstance(centroid, bool):
-        raise Exception("The centroid flag must be a boolean.")
-
-    if not isinstance(telemetry, bool):
-        raise Exception("The telemetry flag must be a boolean.")
-
-    if not isinstance(peaks, bool):
-        raise Exception("The peaks flag must be a boolean.")
 
     if removed:
         _reject_removed_arguments("read_sequence", removed)
 
-    _validate_bin_width(bin_width)
-
-    if requested_files is not None and not isinstance(requested_files, list):
-        raise Exception("The requested_files argument must be a list.")
-
-    if requested_files:
-        requested_files = list(map(str.lower, requested_files))
+    requested_files = _validate_read_arguments(
+        display_precision, hrms, centroid, telemetry, peaks, bin_width,
+        requested_files)
 
     datasequence = None
     if vendor == 'agilent':
@@ -827,9 +884,11 @@ def read_metadata(path, format=None):
     Reads the metadata for a chromatogram data directory. Main method of the package.
 
     Args:
-        path (str): Path of the directory, or of a .dx or .prm file.
+        path (str): Path of the directory, or of a .dx, .prm, Thermo .raw,
+            Chromeleon .cmbx or .cdf file.
         format (str, optional): Force the vendor parser ('agilent',
-            'waters' or 'dataapex'), bypassing extension/content detection.
+            'waters', 'dataapex', 'thermo' or 'aia'), bypassing
+            extension/content detection.
 
     Returns:
         Dictionary containing a list of datafiles and the metadata.
@@ -844,6 +903,10 @@ def read_metadata(path, format=None):
         metadata = waters.read_metadata(path)
     elif vendor == 'dataapex':
         metadata = dataapex.read_metadata(path)
+    elif vendor == 'thermo':
+        metadata = thermo.read_metadata(path)
+    elif vendor == 'aia':
+        metadata = aia.read_metadata(path)
 
     if metadata is None:
         raise _unreadable(path, "read")

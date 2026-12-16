@@ -3,6 +3,47 @@
 All notable changes to `rainbow-api` are documented here. This project adheres
 to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Thermo Chromeleon data.** Chromeleon 7 keeps its runs in a database, so
+  rainbow reads what it exports:
+  - **Thermo `.raw` (MS).** `rb.read("run.raw")` reads a Thermo Finnigan file
+    (format versions 64 to 66, as Chromeleon 7.3 and Xcalibur 3+ write) for an
+    MS detector such as the ISQ EC: centroid scans, one DataFile per scan
+    event, binned to 1 Da by default or kept per scan with
+    `bin_width='recorded'`. The metadata carries the instrument, its model,
+    serial number and software, and each event's polarity, ionization, scan
+    type and mass range. A `.raw` that is a file is Thermo's, a folder is
+    Waters'. Every scan's TIC, base peak and base-peak m/z match the file's
+    scan index. Other controllers (UV, PDA, analog) and profile scans are
+    skipped with a warning.
+  - **AIA `.cdf`.** `rb.read("run.cdf", peaks=True)` reads an ANDI netCDF
+    chromatogram, from Chromeleon or any other data system, with numpy alone:
+    the signal, named for its channel (`CAD_1`, `UV_VIS_1`), its detector
+    (UV, CAD, ELSD, FLD, RID or analog) inferred from that name or the unit,
+    the sample and run metadata, and the integrated peak table. A Clarity
+    export reads identically to its `.prm`. `rainbow.aia.read_netcdf` reads
+    any netCDF-3 file.
+  - **Chromeleon backups (`.cmbx`).** `rb.read("run.cmbx")` reads a backup
+    of one injection as a run, and `rb.read_sequence("seq.cmbx")` a backup
+    of several, without exporting anything: each channel is a DataFile
+    (`CAD_1`, with the detector read from its name as for AIA), the mass
+    spectra are read as from a Thermo `.raw`, and the pump pressures,
+    temperatures and the CAD's background current come with
+    `telemetry=True`. The run's metadata carries the sample, injection time
+    and volume, vial, instrument and processing methods, sequence,
+    instrument and audit trail. Every channel holds the points and spans
+    the range its record states, and the CAD channel is Chromeleon's AIA
+    export of it value for value, at float64 rather than float32.
+    `rb.read_metadata("backup.cmbx")` returns the sequences, their
+    injections and channels, each instrument method as the script of timed
+    steps Chromeleon's editor shows, and each injection's audit trail. A
+    backup stores no integrated peaks.
+  Tested on two Vanquish UPLC runs with CAD and ISQ EC detectors: one's
+  `.raw` and `.cdf` exports and the other's backup channels and `.cdf`,
+  anonymised (`tests/inputs/chromeleon`).
+
 ## [1.10.0] - 2026-12-12
 
 ### Added
