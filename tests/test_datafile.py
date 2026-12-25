@@ -90,6 +90,18 @@ def test_extract_traces():
         np.array(np.arange(8).reshape(4, 2).T))
 
 
+def test_extract_traces_in_transition_order():
+    """MRM products need not be acquired in ascending m/z order."""
+    data = np.arange(12).reshape(4, 3)
+    datafile = DataFile(
+        "_FUNC001.DAT", "MS", np.arange(4), np.array([84.9, 40.0, 52.9]),
+        data, {})
+    np.testing.assert_array_equal(
+        datafile.extract_traces(40.0), data[:, [1]].T)
+    np.testing.assert_array_equal(
+        datafile.extract_traces([52.9, 84.9, 40.0]), data[:, [2, 0, 1]].T)
+
+
 def test_to_csvstr():
     """
     Tests the `DataFile.to_csvstr` method.
