@@ -109,6 +109,20 @@ def test_the_ion_mode_agrees_with_extern_inf(color):
                 f.metadata["polarity"]
 
 
+def test_mrm_function_with_only_zero_intensities(tmp_path):
+    """A function with recorded zeros still has scans and transitions."""
+    import numpy as np
+    raw = _copy("white", tmp_path)
+    path = os.path.join(raw, "_FUNC006.DAT")
+    size = os.path.getsize(path)
+    with open(path, "wb") as f:
+        f.write(bytes(size))
+
+    datafile = rb.read(raw).get_file("_FUNC006.DAT")
+    np.testing.assert_allclose(datafile.ylabels, [70.81, 88.8])
+    np.testing.assert_array_equal(datafile.data, np.zeros((366, 2)))
+
+
 def test_an_mrm_function_states_each_transition():
     # Three transitions of one precursor were three columns all labelled
     # 112.97. Each column is labelled by its product and states its
