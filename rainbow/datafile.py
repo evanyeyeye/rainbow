@@ -94,11 +94,14 @@ class DataFile:
         if not isinstance(labels, list):
             raise Exception("Invalid type for labels.")
 
+        # Columns can be in acquisition order, e.g. Waters MRM products.
+        indices = []
         for label in np.array(labels):
-            if label not in self.ylabels:
+            matches = np.flatnonzero(self.ylabels == label)
+            if not matches.size:
                 raise Exception(f"Label {label} not in {self.name}.")
-        
-        indices = np.searchsorted(self.ylabels, labels)   
+            indices.append(matches[0])
+
         traces = self.data[:,indices].T
 
         return traces
