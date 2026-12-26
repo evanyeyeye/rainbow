@@ -722,11 +722,6 @@ def parse_funcdat4(path, pair_counts, display_precision=0, bin_width=1.0,
     val_separator = (raw_values >> 21) & 0x1  # get bits at position 11
     val_bases = raw_values & 0x1FFFFF  # keep the last 21 bits (11-32)
     val_bases_float = val_bases / 0x400  # out of the 21 bits, the 11 first are the integer part and the 10 last are the "decimal" part
-    # bit at position 12 being always '1' it means that the float values
-    # is always between 1024 &nd 2048 (factor of 2)
-    min_val_bases = np.min(val_bases[val_bases > 0])
-    max_val_bases = np.max(val_bases)
-    val_base_ampl = max_val_bases - 0xFFFFF
 
     values = val_bases_float * (2. ** np.subtract(val_powers, 10, dtype=np.int32))
 
