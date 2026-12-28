@@ -116,9 +116,9 @@ class DataFile:
             delim (str, optional): Delimiter used in the output CSV. 
 
         """
-        f = open(filename, 'w+')
-        f.write(self.to_csvstr(labels, delim))
-        f.close()
+        lines = self._csv_lines(labels, delim)
+        with open(filename, 'w') as stream:
+            stream.writelines(lines)
     
     def to_csvstr(self, labels=None, delim=','):
         """
@@ -130,7 +130,11 @@ class DataFile:
             delim (str, optional): Delimiter used in the CSV representation.
 
         """
-        str_traces_tp = self.extract_traces(labels).T.astype(str)
+        return ''.join(self._csv_lines(labels, delim))
+
+    def _csv_lines(self, labels, delim):
+        # Validate the selection before opening an existing export for writing.
+        traces = self.extract_traces(labels).T
 
         if isinstance(labels, int) or \
            isinstance(labels, float) or \
@@ -140,13 +144,19 @@ class DataFile:
         if labels is None:
             labels = self.ylabels
 
-        str_labels = [str(label) for label in labels]
+        header = f"RT (min){delim}{delim.join(map(str, labels))}\n"
 
-        csvstr = f"RT (min){delim}{f'{delim}'.join(str_labels)}\n"
-        for i in range(self.xlabels.size):
-            csvstr += f"{self.xlabels[i]}{delim}" \
-                      f"{f'{delim}'.join(str_traces_tp[i])}\n"
-        return csvstr
+        def lines():
+            yield header
+            # Batch narrow traces without making a text copy of the whole run.
+            batch_size = max(1, 4096 // max(1, traces.shape[1]))
+            for start in range(0, self.xlabels.size, batch_size):
+                stop = min(start + batch_size, self.xlabels.size)
+                rows = traces[start:stop].astype(str).tolist()
+                for i in range(start, stop):
+                    yield f"{self.xlabels[i]}{delim}{delim.join(rows[i - start])}\n"
+
+        return lines()
 
     def plot(self, label, **kwargs):
         """

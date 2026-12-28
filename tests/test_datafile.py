@@ -134,3 +134,35 @@ def test_to_csvstr():
         "RT (min),280\n0,1.0\n1,3.0\n2,5.0\n"
     assert datafile.to_csvstr([220., 280.]) == \
         "RT (min),220.0,280.0\n0,0.0,1.0\n1,2.0,3.0\n2,4.0,5.0\n"
+
+
+def test_export_csv_preserves_file_on_unknown_label(tmp_path):
+    datafile = DataFile(
+        "run.uv", "UV", np.arange(3), np.array([220, 280]),
+        np.arange(6).reshape(3, 2), {})
+    path = tmp_path / "traces.csv"
+    path.write_text("previous export\n")
+    with pytest.raises(Exception, match="Label 300 not in run.uv"):
+        datafile.export_csv(path, [220, 300])
+    assert path.read_text() == "previous export\n"
+
+
+def test_export_csv_selected_traces(tmp_path):
+    datafile = DataFile(
+        "run.uv", "UV", np.array([0.25, 0.5]), np.array([280, 220, 250]),
+        np.array([[-1.25, 0, 3.5], [1.25, 4, 2.5]], dtype=np.float32), {})
+    path = tmp_path / "traces.tsv"
+    datafile.export_csv(path, [250, 280], delim="\t")
+    assert path.read_text() == "RT (min)\t250\t280\n0.25\t3.5\t-1.25\n0.5\t2.5\t1.25\n"
+
+
+def test_export_csv_preserves_every_row_in_a_long_trace(tmp_path):
+    times = np.arange(5001)
+    datafile = DataFile(
+        "run.uv", "UV", times, np.array([220]),
+        (times * 2).reshape(-1, 1), {})
+    path = tmp_path / "traces.csv"
+    datafile.export_csv(path)
+    expected = "RT (min),220\n" + ''.join(f"{i},{2 * i}\n" for i in range(5001))
+    assert path.read_text() == expected
+    assert datafile.to_csvstr() == expected
